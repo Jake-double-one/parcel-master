@@ -297,6 +297,42 @@ def test_a_parcel_leaves_its_order_once_its_number_is_known(world):
     assert sorted(s["reference"] for s in store.list_shipments(False)) == ["302-1#a", "302-1#b"]
 
 
+def test_an_arrived_parcel_that_comes_back_without_its_number_is_not_filed_twice(world):
+    store = world[0]
+    today = datetime.now()
+    arrived = {"status": Status.DELIVERED, "description": "Delivered today", "status_time": today}
+    sent = [
+        ImportedParcel(key="a", items=["Kettle"], tracking_number="XX1", **arrived),
+        ImportedParcel(key="b", items=["Cable"], tracking_number="XX2", **arrived),
+    ]
+    sync(world, ImportedShipment("302-1", "Kettle", sent))
+    assert sorted(s["reference"] for s in store.list_shipments(False)) == ["302-1#a", "302-1#b"]
+
+    # The shop no longer reads the parcels' pages: they come back without a number.
+    bare = [dataclasses.replace(parcel, tracking_number=None) for parcel in sent]
+    sync(world, ImportedShipment("302-1", "Kettle", bare))
+    assert sorted(s["reference"] for s in store.list_shipments(False)) == ["302-1#a", "302-1#b"]
+
+    # Stand-ins an earlier version filed for them are cleared away, the others stay.
+    doubled = store.save_shipment(
+        None,
+        {
+            "title": "Kettle",
+            "direction": "incoming",
+            "note": "",
+            "source": "Shop",
+            "reference": "302-1",
+        },
+        [],
+    )
+    store.add_parcel(doubled, "test.shop", "302-1/1", {"import_key": "a"})
+    new = ImportedParcel(key="c", status=Status.REGISTERED, description="Not yet dispatched")
+    sync(world, ImportedShipment("302-1", "Kettle", [*bare, new]))
+    cards = {s["reference"]: s for s in store.list_shipments(False)}
+    assert set(cards) == {"302-1", "302-1#a", "302-1#b"}
+    assert [p["extra"]["import_key"] for p in cards["302-1"]["parcels"]] == ["c"]
+
+
 CREDENTIALS = {"email": "me@example.org", "password": "pw"}
 
 

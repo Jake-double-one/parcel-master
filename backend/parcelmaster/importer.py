@@ -286,6 +286,43 @@ def _drop_stale_placeholders(
             store.delete_shipment(order["id"])  # every parcel has a card of its own
 
 
+def _without_own_cards(
+    store: Store, module: ImporterModule, items: list[ImportedShipment]
+) -> list[ImportedShipment]:
+    """Leave out parcels that come back without their number but have a card of their own.
+
+    A service may stop reading a parcel's page once it arrived, or fail to read
+    it: the parcel then comes back under its order with no number. Its card is
+    the entry that counts; a second one under the order would only double it.
+    Stand-ins filed that way earlier are cleared away.
+    """
+    result: list[ImportedShipment] = []
+    for item in items:
+        if item.reference.startswith(SHARED) or PART in item.reference:
+            result.append(item)
+            continue
+        own = {
+            parcel.key
+            for parcel in item.parcels
+            if not parcel.tracking_number
+            and store.find_by_reference(module.name, f"{item.reference}{PART}{parcel.key}")
+        }
+        if not own:
+            result.append(item)
+            continue
+        order = store.find_by_reference(module.name, item.reference)
+        if order is not None:
+            for parcel in order["parcels"]:
+                if parcel["carrier"] == module.id and parcel["extra"].get("import_key") in own:
+                    store.delete_parcel(parcel["id"])
+            if not store.get_shipment(order["id"])["parcels"]:
+                store.delete_shipment(order["id"])
+        left = [parcel for parcel in item.parcels if parcel.key not in own]
+        if left:
+            result.append(dataclasses.replace(item, parcels=left))
+    return result
+
+
 def _in_order_card(store: Store, module: ImporterModule, item: ImportedShipment) -> bool:
     """Whether a parcel of this card still lies in its order's card and must move out."""
     if PART not in item.reference:
@@ -337,7 +374,7 @@ def apply(
     # Orders that arrived within the days they would stay in the overview anyway.
     recent_days = int(settings["polling"]["auto_archive_days"]) or DEFAULT_RECENT_DAYS
 
-    for item in split_orders(found):
+    for item in _without_own_cards(store, module, split_orders(found)):
         # The same parcel may be heard of twice: in the account's order and through a
         # link shared for it. The order is the fuller entry and wins either way.
         twin = _same_parcel_elsewhere(store, module, item)
