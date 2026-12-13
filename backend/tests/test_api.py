@@ -1273,3 +1273,47 @@ def test_a_dpd_parcel_is_not_looked_up_from_here(client):
     assert parcel["last_error"] is None and parcel["last_checked_at"] is None
     store = client.app.state.pm.store
     assert store.due_parcels("2100-01-01", 10) == []  # only DPD's page brings news
+
+
+def test_notifications_can_be_switched_per_shipment_and_have_a_default(client, tmp_path):
+    assert client.get("/api/meta").json()["notify_default"] is True
+    loud = new_shipment(client, "DEMO0001").json()
+    assert loud["notify"] is True
+    silent = new_shipment(client, "DEMO0002", notify=False).json()
+    assert silent["notify"] is False
+
+    # An edit that does not mention it leaves it alone; one that does switches it.
+    parcels = [
+        {"id": p["id"], "carrier": "demo", "tracking_number": "DEMO0002"} for p in silent["parcels"]
+    ]
+    kept = client.put(f"/api/shipments/{silent['id']}", json={"title": "Quiet", "parcels": parcels})
+    assert kept.json()["notify"] is False
+    back = client.put(
+        f"/api/shipments/{silent['id']}",
+        json={"title": "Quiet", "notify": True, "parcels": parcels},
+    )
+    assert back.json()["notify"] is True
+    client.put(
+        f"/api/shipments/{silent['id']}",
+        json={"title": "Quiet", "notify": False, "parcels": parcels},
+    )
+
+    # The default decides for shipments that are new from then on.
+    settings = client.get("/api/settings").json()
+    assert settings["notifications"]["default_on"] is True
+    settings["notifications"]["default_on"] = False
+    assert client.put("/api/settings", json=settings).status_code == 200
+    assert client.get("/api/meta").json()["notify_default"] is False
+    assert new_shipment(client, "DEMO0003").json()["notify"] is False
+    assert client.get("/api/shipments").json()[-1]["notify"] in (True, False)
+    assert {s["title"]: s["notify"] for s in client.get("/api/shipments").json()}["Quiet"] is False
+
+    # A backup carries the choice along, whatever the default is where it lands.
+    exported = client.get("/api/export").json()
+    with TestClient(create_app(make_config(tmp_path / "other"))) as other:
+        other.post("/api/import", json=exported)
+        told = {
+            s["parcels"][0]["tracking_number"]: s["notify"]
+            for s in other.get("/api/shipments").json()
+        }
+        assert told == {"DEMO0001": True, "DEMO0002": False, "DEMO0003": False}

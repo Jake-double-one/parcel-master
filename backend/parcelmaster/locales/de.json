@@ -115,7 +115,8 @@
     "choose_carrier": "Paketdienst unklar. Sieh nach, wer die Nummer kennt, und weise das Paket dann zu.",
     "keep_with": "Bei {service} lassen",
     "choose_look": "Nachsehen bei",
-    "choose_assign": "Zuweisen an"
+    "choose_assign": "Zuweisen an",
+    "silent": "Stumm"
   },
   "dialog": {
     "create_title": "Sendung anlegen",
@@ -140,7 +141,11 @@
     "not_detected": "Kein Paketdienst erkannt. Wähl einen aus.",
     "not_configured": "{carrier} hat noch keinen Schlüssel. Trag ihn in den Einstellungen ein, dann lädt der Status.",
     "group_hint": "Mehrere Pakete einer Sendung bleiben in der Übersicht zusammen.",
-    "importing": "Hole Bestellung"
+    "importing": "Hole Bestellung",
+    "notify": "Benachrichtigung",
+    "notify_on": "An",
+    "notify_off": "Aus",
+    "notify_hint": "Bei „Aus“ wird der Status weiter abgerufen, aber nichts gemeldet. Die Glocke erinnert trotzdem."
   },
   "settings": {
     "title": "Einstellungen",
@@ -286,7 +291,9 @@
     "asked_never": "Noch nicht abgefragt · offene Sendungen: {count}",
     "reminder_minutes": "Erinnerung vor dem Zustellfenster",
     "reminder_unit": "Min. vorher",
-    "reminder_help": "Die Glocke an einer Sendung schickt einmal eine kurze Erinnerung, so lange bevor das Zustellfenster des Tages beginnt. Sie kommt auch in der Ruhezeit."
+    "reminder_help": "Die Glocke an einer Sendung schickt einmal eine kurze Erinnerung, so lange bevor das Zustellfenster des Tages beginnt. Sie kommt auch in der Ruhezeit.",
+    "default_notify": "Standard-Benachrichtigung",
+    "default_notify_help": "Gilt für jede neue Sendung, auch für importierte und gefundene. Jede Sendung lässt sich beim Bearbeiten einzeln umstellen; vorhandene bleiben, wie sie sind."
   },
   "login": {
     "password": "Passwort",

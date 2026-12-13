@@ -66,7 +66,8 @@
     <div class="titles">
       <p class="micro">
         {#if shipment.suggested}<span class="new">{t("shipment.new")}</span>{/if}
-        {t(`direction.${shipment.direction}`)}{#if shipment.reference}
+        {t(`direction.${shipment.direction}`)}{#if !shipment.notify}
+          · {t("shipment.silent")}{/if}{#if shipment.reference}
           · {t("shipment.reference", { reference: shipment.reference })}{/if}{#if shipment.part && shipment.part !== "1/1"}
           · {t("shipment.part", {
             index: shipment.part.split("/")[0],

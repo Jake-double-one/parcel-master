@@ -103,6 +103,10 @@ class Notifier:
         for notice in notices:
             if not wanted(settings, notice.kind):
                 continue
+            # A shipment switched to silent is still looked up; only its bell is heard.
+            shipment = self.store.get_shipment(notice.parcel["shipment_id"]) or {}
+            if not shipment.get("notify", 1) and notice.kind != "reminder":
+                continue
             if notice.kind == "step" and notice.parcel["id"] in told:
                 continue
             message = self.compose(notice, settings["language"])

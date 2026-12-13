@@ -754,6 +754,25 @@
         </section>
       {/each}
     {:else if tab === "notifications"}
+      <div class="field" role="radiogroup" aria-labelledby="default-notify-label">
+        <span class="eyebrow" id="default-notify-label">
+          {t("settings.default_notify")} <Help text={t("settings.default_notify_help")} />
+        </span>
+        <div class="row">
+          {#each [true, false] as option}
+            <button
+              type="button"
+              class="chip"
+              role="radio"
+              aria-checked={settings.notifications.default_on === option}
+              onclick={() => (settings!.notifications.default_on = option)}
+            >
+              {option ? t("dialog.notify_on") : t("dialog.notify_off")}
+            </button>
+          {/each}
+        </div>
+      </div>
+
       {#if meta.demo}
         <p class="hint">{t("error.not_in_demo")}</p>
       {:else}

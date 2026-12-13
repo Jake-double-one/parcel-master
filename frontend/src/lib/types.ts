@@ -70,6 +70,8 @@ export interface Shipment {
   purge_at: string | null;
   /** Found by a companion script; not tracked until the user takes it. */
   suggested: boolean;
+  /** Off: looked up as ever, but its news are not sent anywhere. */
+  notify: boolean;
   created_at: string;
   status: Status;
   parcel_count: number;
@@ -153,6 +155,8 @@ export interface Meta {
   demo: boolean;
   languages: { code: string; name: string }[];
   language: string | null;
+  /** Whether a new shipment starts with its messages on. */
+  notify_default: boolean;
 }
 
 export interface Settings {
@@ -173,6 +177,8 @@ export interface Settings {
     apprise_urls: string[];
     push_enabled: boolean;
     reminder_minutes: number;
+    /** Whether shipments that are new tell their news. */
+    default_on: boolean;
     events: Record<string, boolean>;
     quiet_hours: { enabled: boolean; from: string; to: string };
   };
@@ -211,5 +217,6 @@ export interface ShipmentDraft {
   title: string;
   direction: Direction;
   note: string;
+  notify?: boolean;
   parcels: ParcelDraft[];
 }

@@ -18,6 +18,7 @@ from parcelmaster.i18n import Translations
 from parcelmaster.notify import Notifier, in_quiet_hours, wanted
 from parcelmaster.status import Status
 from parcelmaster.tracking import (
+    Notice,
     auto_archive,
     delivery_window,
     next_delay_minutes,
@@ -779,3 +780,53 @@ def test_an_answer_that_cannot_be_stored_counts_as_a_failed_lookup(world, monkey
     parcel = store.get_parcel(parcel_id)
     assert parcel["last_error"]["code"] == "invalid_response"
     assert parcel["next_check_at"] > datetime.now(UTC).isoformat()  # it steps back in line
+
+
+def test_a_silent_shipment_is_looked_up_but_tells_nothing_except_its_bell(world):
+    store, module, registry, _, parcel_id = world
+    notifier = Notifier(store, registry, Translations({}), "mailto:test@example.org")
+    sent = []
+
+    async def fake_send(message, settings):
+        sent.append(message["kind"])
+
+    notifier.send = fake_send
+    shipment = store.get_shipment(store.get_parcel(parcel_id)["shipment_id"])
+    assert shipment["notify"] == 1  # a shipment tells its news unless told otherwise
+    store.save_shipment(shipment["id"], {**shipment, "notify": False}, shipment["parcels"])
+
+    module.answers = [
+        TrackingResult(Status.IN_TRANSIT, "On its way"),
+        TrackingResult(Status.DELIVERED, "Handed over"),
+    ]
+    refresh(store, registry, parcel_id)
+    notices = refresh(store, registry, parcel_id)
+    assert [n.kind for n in notices] == ["delivered"]
+    assert store.get_parcel(parcel_id)["status"] == "delivered"  # the card is up to date
+    asyncio.run(notifier.handle(notices))
+    assert sent == []
+    # The bell was switched on for this very parcel: it still rings.
+    asyncio.run(notifier.handle([Notice("reminder", store.get_parcel(parcel_id), {"time": "x"})]))
+    assert sent == ["reminder"]
+
+    # Saving without a word about it leaves the choice alone; saying so switches it back.
+    store.save_shipment(shipment["id"], {**shipment, "notify": None}, shipment["parcels"])
+    assert store.get_shipment(shipment["id"])["notify"] == 0
+    store.save_shipment(shipment["id"], {**shipment, "notify": True}, shipment["parcels"])
+    asyncio.run(notifier.handle(notices))
+    assert sent == ["reminder", "delivered"]
+
+
+def test_new_shipments_start_with_the_default_for_notifications():
+    store = Store(None)
+    data = {"title": "", "direction": "incoming", "note": ""}
+    parcels = [{"carrier": "test", "tracking_number": "T1"}]
+    assert store.get_shipment(store.save_shipment(None, data, parcels))["notify"] == 1
+    settings = store.get_settings()
+    settings["notifications"]["default_on"] = False
+    store.save_settings(settings)
+    parcels = [{"carrier": "test", "tracking_number": "T2"}]
+    assert store.get_shipment(store.save_shipment(None, data, parcels))["notify"] == 0
+    parcels = [{"carrier": "test", "tracking_number": "T3"}]
+    loud = store.save_shipment(None, {**data, "notify": True}, parcels)
+    assert store.get_shipment(loud)["notify"] == 1

@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS shipments (
     archived_at TEXT,
     deleted_at TEXT,
     suggested_at TEXT,
+    notify INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -104,6 +105,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "push_enabled": True,
         # Minutes before the delivery window opens that a parcel's bell rings.
         "reminder_minutes": 30,
+        # Whether a shipment that is new here tells its news; each one can be switched.
+        "default_on": True,
         "events": {
             "any_change": False,
             "out_for_delivery": True,
@@ -181,6 +184,10 @@ class Store:
             for column in ("deleted_at", "suggested_at"):
                 if column not in columns:  # a database from before the trash
                     self._db.execute(f"ALTER TABLE shipments ADD COLUMN {column} TEXT")
+            if "notify" not in columns:  # a database from before shipments could be silent
+                self._db.execute(
+                    "ALTER TABLE shipments ADD COLUMN notify INTEGER NOT NULL DEFAULT 1"
+                )
             columns = {row["name"] for row in self._db.execute("PRAGMA table_info(parcels)")}
             if "remind" not in columns:  # a database from before the reminder bell
                 self._db.execute("ALTER TABLE parcels ADD COLUMN remind INTEGER NOT NULL DEFAULT 0")
@@ -314,11 +321,14 @@ class Store:
         any other change starts it from scratch.
         """
         now = now_iso()
+        notify = data.get("notify")
+        if shipment_id is None and notify is None:
+            notify = self.get_settings()["notifications"].get("default_on", True)
         with self._lock, self._db:
             if shipment_id is None:
                 cursor = self._db.execute(
                     "INSERT INTO shipments(title, direction, note, source, reference, "
-                    "suggested_at, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                    "suggested_at, notify, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
                     (
                         data["title"],
                         data["direction"],
@@ -326,6 +336,7 @@ class Store:
                         data.get("source", "manual"),
                         data.get("reference", ""),
                         now if data.get("suggested") else None,
+                        int(bool(notify)),
                         data.get("created_at") or now,
                         now,
                     ),
@@ -336,6 +347,10 @@ class Store:
                     "UPDATE shipments SET title=?, direction=?, note=?, updated_at=? WHERE id=?",
                     (data["title"], data["direction"], data["note"], now, shipment_id),
                 )
+                if notify is not None:
+                    self._db.execute(
+                        "UPDATE shipments SET notify=? WHERE id=?", (int(bool(notify)), shipment_id)
+                    )
             existing = {
                 row["id"]: row
                 for row in self._db.execute(

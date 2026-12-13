@@ -14,12 +14,14 @@
     shipment = null,
     carriers,
     prefill = "",
+    notifyDefault = true,
     onsaved,
     onclose,
   }: {
     shipment?: Shipment | null;
     carriers: Carrier[];
     prefill?: string;
+    notifyDefault?: boolean;
     onsaved: (saved: Shipment) => void;
     onclose: () => void;
   } = $props();
@@ -32,6 +34,7 @@
   let title = $state(initial?.title ?? "");
   let direction = $state<Direction>(initial?.direction ?? "incoming");
   let note = $state(initial?.note ?? "");
+  let notify = $state(initial?.notify ?? untrack(() => notifyDefault));
   let parcels = $state<ParcelDraft[]>(
     initial
       ? initial.parcels.map((p) => ({
@@ -149,6 +152,7 @@
       title,
       direction,
       note,
+      notify,
       parcels: parcels
         .filter((p) => p.tracking_number.trim())
         .map((p) => ({ ...p, tracking_number: p.tracking_number.trim() })),
@@ -168,11 +172,17 @@
       if (orders.length) {
         // The service fills in parcels, contents and status; name and note are the user's.
         let saved = await api.importOrder(orders[0].carrier, orders[0].tracking_number);
-        if (title.trim() || note.trim() || direction !== saved.direction) {
+        if (
+          title.trim() ||
+          note.trim() ||
+          direction !== saved.direction ||
+          notify !== saved.notify
+        ) {
           saved = await api.update(saved.id, {
             title: title.trim() || saved.title,
             direction,
             note,
+            notify,
             parcels: saved.parcels.map((p) => ({
               id: p.id,
               carrier: p.carrier,
@@ -358,6 +368,24 @@
             </button>
           {/each}
         </div>
+      </div>
+
+      <div class="field" role="radiogroup" aria-labelledby="notify-label">
+        <span class="eyebrow" id="notify-label">{t("dialog.notify")}</span>
+        <div class="row">
+          {#each [true, false] as option}
+            <button
+              type="button"
+              class="chip"
+              role="radio"
+              aria-checked={notify === option}
+              onclick={() => (notify = option)}
+            >
+              {option ? t("dialog.notify_on") : t("dialog.notify_off")}
+            </button>
+          {/each}
+        </div>
+        <p class="note">{t("dialog.notify_hint")}</p>
       </div>
 
       <label class="field last">

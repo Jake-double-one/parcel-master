@@ -12,7 +12,8 @@ with one small module per carrier.
 - **Notifications.** Browser push (installable as an app) and
   [Apprise](https://github.com/caronc/apprise) for Gotify, ntfy, Telegram,
   e-mail and many more. Quiet hours included. A bell on each parcel sends a
-  short reminder before its delivery window opens.
+  short reminder before its delivery window opens. Each shipment can be
+  switched to silent: it is still looked up, but sends nothing.
 - **Careful with limits.** A daily lookup budget per carrier, and a saver that
   rests at night, asks rarely while a parcel is only announced or still days
   away, and speeds up on the delivery day.

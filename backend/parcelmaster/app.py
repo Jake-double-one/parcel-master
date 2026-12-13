@@ -104,6 +104,8 @@ class ShipmentIn(BaseModel):
     title: str = Field(default="", max_length=120)
     direction: Literal["incoming", "outgoing", "return"] = "incoming"
     note: str = Field(default="", max_length=2000)
+    #: Whether its news are told; left out, a new shipment takes the default.
+    notify: bool | None = None
     parcels: list[ParcelIn] = Field(min_length=1, max_length=20)
 
 
@@ -363,6 +365,7 @@ def create_app(config: Config) -> FastAPI:
             # The oldest lookup among the open parcels: how fresh the whole row is.
             "last_checked_at": min(checked) if checked and all(checked) else None,
             "suggested": bool(shipment.get("suggested_at")),
+            "notify": bool(shipment.get("notify", 1)),
             "purge_at": discovery.purge_at(shipment),
             # Other orders that came in the same box and share this card.
             "together": [],
@@ -436,6 +439,14 @@ def create_app(config: Config) -> FastAPI:
             "demo_available": state.config.demo,
             "demo": demo,
             "languages": state.translations.languages(),
+            # What a new shipment starts with: the form shows it before saving.
+            "notify_default": bool(
+                (active_store or state.store)
+                .get_settings()["notifications"]
+                .get("default_on", True)
+            )
+            if show_settings
+            else True,
             "language": (
                 state.translations.resolve((active_store or state.store).get_settings()["language"])
                 if show_settings
@@ -924,6 +935,7 @@ def create_app(config: Config) -> FastAPI:
             "title": payload.title.strip(),
             "direction": payload.direction,
             "note": payload.note.strip(),
+            "notify": payload.notify,
         }
         return await after_save(ctx, ctx.store.save_shipment(None, data, parcels))
 
@@ -936,6 +948,7 @@ def create_app(config: Config) -> FastAPI:
             "title": payload.title.strip(),
             "direction": payload.direction,
             "note": payload.note.strip(),
+            "notify": payload.notify,
         }
         return await after_save(ctx, ctx.store.save_shipment(shipment_id, data, parcels))
 
@@ -1101,6 +1114,7 @@ def create_app(config: Config) -> FastAPI:
             else []
         )
         notifications["push_enabled"] = bool(notifications.get("push_enabled"))
+        notifications["default_on"] = bool(notifications.get("default_on", True))
         notifications["reminder_minutes"] = bounded(
             notifications.get("reminder_minutes"),
             5,
@@ -1263,6 +1277,7 @@ def create_app(config: Config) -> FastAPI:
                 shipments.append(
                     {
                         **{key: shipment[key] for key in keep},
+                        "notify": bool(shipment.get("notify", 1)),
                         "parcels": [
                             {
                                 "carrier": p["carrier"],
@@ -1300,6 +1315,7 @@ def create_app(config: Config) -> FastAPI:
                     "title": payload.title.strip(),
                     "direction": payload.direction,
                     "note": payload.note.strip(),
+                    "notify": payload.notify,
                     "source": str(raw.get("source") or "import")[:40],
                     "reference": str(raw.get("reference") or "")[:120],
                     "created_at": raw.get("created_at")

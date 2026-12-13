@@ -495,6 +495,7 @@
     shipment={editing.shipment}
     prefill={editing.prefill}
     {carriers}
+    notifyDefault={meta.notify_default}
     onsaved={(saved) => {
       replace(saved);
       editing = null;
@@ -509,7 +510,11 @@
     {meta}
     {now}
     onclose={() => (settingsOpen = false)}
-    onchanged={() => load()}
+    onchanged={async () => {
+      // New shipments start with what was just chosen.
+      meta = await api.meta().catch(() => meta);
+      await load();
+    }}
     onlogout={leave}
   />
 {/if}

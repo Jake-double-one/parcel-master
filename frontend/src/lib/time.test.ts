@@ -16,6 +16,7 @@ function shipment(overrides: Partial<Shipment>): Shipment {
     deleted_at: null,
     purge_at: null,
     suggested: false,
+    notify: true,
     created_at: "2026-11-15T10:00:00+00:00",
     status: "in_transit",
     parcel_count: 1,
