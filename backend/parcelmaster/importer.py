@@ -236,6 +236,8 @@ def split_orders(found: list[ImportedShipment]) -> list[ImportedShipment]:
             if not parcel.tracking_number:
                 continue
             title = parcel.items[0] if parcel.items else item.title
+            if len(title) > 200:  # the card shows one line and the rest on hover
+                title = title[:197].rstrip() + "…"
             result.append(
                 ImportedShipment(
                     f"{item.reference}{PART}{parcel.key}",

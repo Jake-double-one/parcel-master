@@ -350,7 +350,7 @@
 
       <label class="field">
         <span class="eyebrow">{t("dialog.name")}</span>
-        <input type="text" maxlength="120" placeholder={t("dialog.name_placeholder")} bind:value={title} />
+        <input type="text" maxlength="500" placeholder={t("dialog.name_placeholder")} bind:value={title} />
       </label>
 
       <div class="field" role="radiogroup" aria-labelledby="direction-label">

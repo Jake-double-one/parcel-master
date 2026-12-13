@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -93,6 +95,10 @@ class Ctx:
         return switched_on(self.store.get_settings()["carriers"].get(module.id, {}))
 
 
+#: The longest name a shipment may carry.
+TITLE_MAX = 500
+
+
 class ParcelIn(BaseModel):
     id: int | None = None
     carrier: str
@@ -101,7 +107,8 @@ class ParcelIn(BaseModel):
 
 
 class ShipmentIn(BaseModel):
-    title: str = Field(default="", max_length=120)
+    #: Long enough for what a shop calls its articles; the form asks for less.
+    title: str = Field(default="", max_length=TITLE_MAX)
     direction: Literal["incoming", "outgoing", "return"] = "incoming"
     note: str = Field(default="", max_length=2000)
     #: Whether its news are told; left out, a new shipment takes the default.
@@ -182,6 +189,19 @@ def create_app(config: Config) -> FastAPI:
             store.close()
 
     app = FastAPI(title="Parcel Master", version=__version__, lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def say_what_was_wrong(request: Request, error: RequestValidationError):
+        """A request the server could not read leaves a line in the log: which field, and why.
+
+        The values themselves stay out of it.
+        """
+        fields = "; ".join(
+            f"{'.'.join(str(part) for part in item.get('loc', ()))}: {item.get('type')}"
+            for item in error.errors()[:10]
+        )
+        journal.warning("%s %s was not understood: %s", request.method, request.url.path, fields)
+        return await request_validation_exception_handler(request, error)
 
     @app.middleware("http")
     async def same_origin_only(request: Request, call_next):

@@ -1317,3 +1317,33 @@ def test_notifications_can_be_switched_per_shipment_and_have_a_default(client, t
             for s in other.get("/api/shipments").json()
         }
         assert told == {"DEMO0001": True, "DEMO0002": False, "DEMO0003": False}
+
+
+def test_a_shipment_with_a_long_name_from_a_shop_can_still_be_edited(client, caplog):
+    store = client.app.state.pm.store
+    name = "Kettle with a very long name as shops like to give them, " * 4  # over 200 characters
+    shipment_id = store.save_shipment(
+        None,
+        {"title": name, "direction": "incoming", "note": "", "source": "Amazon", "reference": "3"},
+        [],
+    )
+    store.add_parcel(shipment_id, "demo", "DEMO0002", {"import_key": "SHIP2"})
+    shipment = next(s for s in client.get("/api/shipments").json() if s["id"] == shipment_id)
+    parcels = [
+        {"id": p["id"], "carrier": p["carrier"], "tracking_number": p["tracking_number"]}
+        for p in shipment["parcels"]
+    ]
+    saved = client.put(
+        f"/api/shipments/{shipment_id}",
+        json={"title": shipment["title"], "notify": False, "parcels": parcels},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["notify"] is False and saved.json()["title"] == name.strip()
+
+    # A request that cannot be read says in the log which field was wrong, not what was in it.
+    refused = client.put(
+        f"/api/shipments/{shipment_id}", json={"title": "secret " * 100, "parcels": parcels}
+    )
+    assert refused.status_code == 422
+    assert "body.title: string_too_long" in caplog.text
+    assert "secret" not in caplog.text
