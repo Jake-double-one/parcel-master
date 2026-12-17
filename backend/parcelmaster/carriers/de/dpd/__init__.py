@@ -1,7 +1,9 @@
 """DPD (Germany).
 
 DPD tells about a parcel only to a person in a browser: who enters the number
-on its website and solves a captcha. So nothing is asked from here. The
+on its website and solves a captcha. So nothing is asked from here. (Where the
+user wants it, the companion script loads the page of a followed parcel again
+by itself, in the user's browser session and never past a captcha.) The
 companion script passes on what DPD's parcel page (my.dpd.de) shows the user:
 the steps with their days or, once the user opens it, the scans with time and
 place, the state, the time of delivery and, on the
@@ -217,7 +219,11 @@ class DpdDe(CarrierModule):
     name = "DPD"
     colour = "#dc0032"
     patterns = (re.compile(r"\d{14}"),)
-    settings_fields = (Field("live_map", type="choice", options=("on", "off")),)
+    settings_fields = (
+        Field("live_map", type="choice", options=("on", "off")),
+        # Whether the companion script loads a followed parcel's page again by itself.
+        Field("follow", type="choice", options=("off", "on")),
+    )
     asks = False
     pickup_hold_days = 7
 

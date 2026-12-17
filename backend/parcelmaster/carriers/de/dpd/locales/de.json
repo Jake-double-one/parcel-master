@@ -7,9 +7,17 @@
         "on": "An",
         "off": "Aus"
       }
+    },
+    "follow": {
+      "label": "Selbst nachsehen",
+      "help": "Aus: Das Begleit-Skript liest nur, was du auf my.dpd.de gerade offen hast. An: Solange ein DPD-Tab offen ist, lädt es die Paketseite einer verfolgten Sendung alle paar Minuten selbst neu, in deiner Browser-Sitzung, und hält so Stand, Zustellfenster und Fahrzeug aktuell. Die Stopps gibt es weiterhin nur im Live-Tracking der Seite. Am Captcha geht das Skript nie vorbei: Verlangt DPD eines, hört es auf, bis du es gelöst hast.",
+      "option": {
+        "off": "Aus",
+        "on": "An"
+      }
     }
   },
   "companion": {
-    "help": "DPD gibt nur im Browser Auskunft: über den Link der Sendung das Captcha lösen. Parcel Master ruft deshalb selbst nichts ab. Hast du das Paket auf my.dpd.de offen, reicht das Skript weiter, was die Seite zeigt: die Schritte mit ihrem Tag, den Stand, nach einem Klick auf den Verlauf dort auch die Scans mit Uhrzeit und Ort, die Zustellzeit und am Zustelltag das Live-Tracking: das Zustellfenster, die Stopps bis zu dir und die Position des Fahrzeugs. DPDs Seite erneuert diese Ansicht von selbst; lass sie offen, dann zieht die Karte mit. Ein Knopf übernimmt die Sendung in Parcel Master."
+    "help": "DPD gibt nur im Browser Auskunft: über den Link der Sendung das Captcha lösen. Parcel Master ruft deshalb selbst nichts ab. Hast du das Paket auf my.dpd.de offen, reicht das Skript weiter, was die Seite zeigt: die Schritte mit ihrem Tag, den Stand, nach einem Klick auf den Verlauf dort auch die Scans mit Uhrzeit und Ort, die Zustellzeit und am Zustelltag das Live-Tracking: das Zustellfenster, die Stopps bis zu dir und die Position des Fahrzeugs. DPDs Seite erneuert diese Ansicht von selbst; lass sie offen, dann zieht die Karte mit. Ein Knopf übernimmt die Sendung in Parcel Master. Mit „Selbst nachsehen“ lädt das Skript die Paketseite alle paar Minuten selbst neu."
   }
 }

@@ -1427,3 +1427,19 @@ def test_the_dpd_history_replaces_what_was_gathered_step_by_step(client):
     )
     parcel = cards[0]["parcels"][0]
     assert parcel["status"] == "delivered" and len(parcel["events"]) == 4
+
+
+def test_the_dpd_script_looks_again_by_itself_only_where_the_user_wants_it(client):
+    going = dpd_page(status="In Zustellung", stage=5, note="", when="")
+    taken = client.post("/api/companion/de.dpd", json={**going, "take": ["10000000000001"]})
+    assert taken.json()["follow"] == []  # off unless switched on
+
+    settings = client.get("/api/settings").json()
+    settings["carriers"]["de.dpd"]["follow"] = "on"
+    assert client.put("/api/settings", json=settings).status_code == 200
+    assert client.post("/api/companion/de.dpd", json=going).json()["follow"] == ["10000000000001"]
+    # A parcel nobody follows here is none of the script's business.
+    other = dpd_page(number="10000000000002", status="In Zustellung", note="", when="")
+    assert client.post("/api/companion/de.dpd", json=other).json()["follow"] == []
+    # Once it arrived there is nothing left to look after.
+    assert client.post("/api/companion/de.dpd", json=dpd_page()).json()["follow"] == []

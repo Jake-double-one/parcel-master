@@ -816,6 +816,16 @@ def create_app(config: Config) -> FastAPI:
             # For the script's buttons: what of the page is tracked, what awaits a decision.
             "tracked": sorted(seen & tracked),
             "suggested": sorted(seen & waiting - tracked),
+            # Parcels the script may look after by itself, where the user wants that.
+            "follow": sorted(
+                p["tracking_number"]
+                for p in ctx.store.open_parcels()
+                if p["carrier"] == module.id
+                and p["tracking_number"] in seen
+                and Status(p["status"]) not in FINAL
+            )
+            if settings["carriers"].get(module.id, {}).get("follow") == "on"
+            else [],
         }
 
     @app.post("/api/detect")

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DPD
 // @namespace    parcel-master
-// @version      5
+// @version      6
 // @description  Passes what DPD's parcel page shows you on to your Parcel Master and adds a button that takes the parcel.
 // @match        https://my.dpd.de/*
 // @grant        GM_xmlhttpRequest
@@ -16,9 +16,12 @@
 // steps, the sender's name, the state in DPD's words, when it was delivered,
 // and, on the delivery day, the delivery window (from the driver's message or
 // the live view), the stops left, and where the van and the destination are. The page renews
-// that view by itself, and each change is passed on. The script asks DPD
-// nothing by itself, leaves the recipient's name and address out and sends
-// nothing anywhere else.
+// that view by itself, and each change is passed on. By itself the script
+// asks DPD nothing. Only with "Look again by itself" switched on in Parcel
+// Master's settings does it load the page of a parcel you follow again every
+// few minutes, in your own session, to keep state, window and van up to date;
+// it never goes past a captcha and stops where DPD asks for one. It leaves the
+// recipient's name and address out and sends nothing anywhere else.
 (function () {
   "use strict";
   const SERVER = "__SERVER__";
@@ -32,10 +35,17 @@
   let others = []; // the other parcels in the page's list
   let known = ""; // "tracked" | "suggested" | "unknown"
   let last = "";
+  let root = document; // where the parts are read from: the page, or a copy just loaded
+  let follow = false; // the server's word that this parcel is to be looked after
+  let fresh = null; // the parcel as its page showed it when loaded last
+  let loadedAt = 0;
+  let loading = false;
+  let halted = false; // DPD wanted something from a person: no more loading
+  let failures = 0;
 
   // A part of the page by its name; the live view has its own of some.
   function part(name) {
-    return document.getElementById(PREFIX + name) || document.getElementById(PREFIX + LIVE + name);
+    return root.getElementById(PREFIX + name) || root.getElementById(PREFIX + LIVE + name);
   }
 
   function text(node) {
@@ -88,7 +98,7 @@
   // The parcel as the page shows it, or null where it shows none.
   function read() {
     const asked = new URLSearchParams(location.search).get("parcelno") || "";
-    const picked = document.querySelector('a.btnSelectParcel.active input[id*="hidParcelNo"]');
+    const picked = root.querySelector('a.btnSelectParcel.active input[id*="hidParcelNo"]');
     const number = ((part("hidParcelNo") || {}).value || text(part("labParcelNo")) || (picked || {}).value || asked).replace(/\s/g, "");
     if (!/^\d{14}$/.test(number)) return null;
     // Before the postal code is entered the page lists the five steps of a
@@ -123,7 +133,7 @@
     // parcel's line in the list. A van on its round says it without words.
     let status = text(part("labDeliveryStatus")) || (steps.length ? steps[steps.length - 1].text : "");
     if (!status) {
-      for (const entry of document.querySelectorAll("a.btnSelectParcel")) {
+      for (const entry of root.querySelectorAll("a.btnSelectParcel")) {
         const own = ((entry.querySelector('input[id*="hidParcelNo"]') || {}).value || "").replace(/\s/g, "");
         if (own === number) status = text(entry.querySelector(".parcelDeliveryStatus")).split(" - ")[0];
       }
@@ -187,6 +197,7 @@
       onload: (response) => {
         try {
           const answer = JSON.parse(response.responseText);
+          follow = (answer.follow || []).includes(number);
           known = (answer.tracked || []).includes(number)
             ? "tracked"
             : (answer.suggested || []).includes(number)
@@ -235,8 +246,68 @@
     if (button.textContent !== label) button.textContent = label;
   }
 
+  // The parcel's page, loaded again in the background: what it tells is newer
+  // than a view that does not renew itself. Stops come from the live view only,
+  // and the van from there while it is on screen.
+  function merged(shown) {
+    if (!fresh || fresh.number !== shown.number || Date.now() - loadedAt > 20 * 60000) return shown;
+    const live = shown.stops !== null && shown.van;
+    return Object.assign({}, shown, {
+      status: fresh.status || shown.status,
+      stage: fresh.stage === null ? shown.stage : fresh.stage,
+      note: fresh.note || shown.note,
+      when: fresh.when || shown.when,
+      window: fresh.window || shown.window,
+      van: live ? shown.van : fresh.van,
+      home: live ? shown.home : fresh.home,
+      steps: fresh.steps.length ? fresh.steps : shown.steps,
+      history: shown.history.length ? shown.history : fresh.history,
+      sender: shown.sender || fresh.sender,
+    });
+  }
+
+  // Only where the user switched it on, for a parcel they follow: every two
+  // minutes while there is a van or a window, else every quarter of an hour.
+  function loadAgain(shown) {
+    if (!follow || halted || loading) return;
+    const busy = shown.van || shown.window || shown.stops !== null || (fresh && (fresh.van || fresh.window));
+    if (Date.now() - loadedAt < (busy ? 2 : 15) * 60000) return;
+    loading = true;
+    loadedAt = Date.now();
+    fetch("/myparcel.aspx?parcelNo=" + shown.number, { credentials: "same-origin" })
+      .then((response) => {
+        // Sent on to a captcha, a login or an error page: that is for a person.
+        if (!response.ok || new URL(response.url).pathname.toLowerCase() !== "/myparcel.aspx") {
+          halted = true;
+          return "";
+        }
+        return response.text();
+      })
+      .then((page) => {
+        if (!page) return;
+        failures = 0;
+        root = new DOMParser().parseFromString(page, "text/html");
+        try {
+          const got = read();
+          if (got && got.number === shown.number) fresh = got;
+        } finally {
+          root = document;
+        }
+      })
+      .catch(() => {
+        // No answer, or sent on to another site's login: after three in a row, leave it.
+        failures += 1;
+        if (failures >= 3) halted = true;
+      })
+      .then(() => {
+        loading = false;
+      });
+  }
+
   function look() {
-    const found = read();
+    const shown = read();
+    const found = shown ? merged(shown) : null;
+    if (shown) loadAgain(shown);
     if (found) {
       const rest = listed(found.number);
       const body = JSON.stringify([found, rest]);
@@ -250,6 +321,8 @@
     paint();
   }
 
+  // The parcel's own view was loaded this moment; any other view is not it.
+  if (root.getElementById(PREFIX + "panParcelInfo")) loadedAt = Date.now();
   look();
   setInterval(look, 5000);
 })();
