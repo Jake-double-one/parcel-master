@@ -736,6 +736,8 @@ def test_dpd_recognises_its_numbers_and_links():
             Status.READY_FOR_PICKUP,
         ),
         ("Das Paket geht zurück an den Absender.", Status.RETURNED),
+        ("Schade, ich habe Sie verpasst! Ich komme noch mal.", Status.PROBLEM),
+        ("Sorry we missed you.", Status.PROBLEM),
         ("Out for delivery.", Status.OUT_FOR_DELIVERY),
         ("The parcel has been delivered.", Status.DELIVERED),
         ("The parcel could not be delivered.", Status.PROBLEM),
@@ -900,3 +902,25 @@ def test_dpd_history_brings_the_scans_with_time_and_place():
     [(_, whole)] = DPD.take_from_companion({"parcels": [{**done, "history": full}]})
     assert whole.status is Status.DELIVERED and len(whole.events) == 6
     assert whole.events[0].location == "Musterstadt (DE)"
+
+
+def test_dpd_driver_says_nobody_was_met():
+    missed = (
+        "Schade, ich habe Sie verpasst! Ich komme noch mal. Wenn alles passt - super. "
+        "Ansonsten nutzen Sie einfach die Änderungs-Optionen."
+    )
+    page = {"number": "10000000000001", "status": "In Zustellung", "message": missed}
+    [(_, result)] = DPD.take_from_companion({"parcels": [page]})
+    assert result.status is Status.PROBLEM and result.collect
+    assert result.description == "Schade, ich habe Sie verpasst! Ich komme noch mal."
+
+    # On the way the message only repeats the label, and its window keeps changing: left out.
+    going = "Das Paket ist in Zustellung und wird heute zwischen 14:08 und 14:38 Uhr zugestellt."
+    [(_, result)] = DPD.take_from_companion({"parcels": [{**page, "message": going}]})
+    assert result.status is Status.OUT_FOR_DELIVERY and result.description == "In Zustellung"
+
+    # A history read in the morning does not hide what happened at the door.
+    scans = [{"when": "2026-12-17T08:14", "text": "In Zustellung.", "place": "Musterstadt (DE)"}]
+    [(_, result)] = DPD.take_from_companion({"parcels": [{**page, "history": scans}]})
+    assert result.status is Status.PROBLEM and len(result.events) == 2
+    assert result.events[0].description.startswith("Schade")

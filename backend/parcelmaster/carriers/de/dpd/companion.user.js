@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DPD
 // @namespace    parcel-master
-// @version      6
+// @version      7
 // @description  Passes what DPD's parcel page shows you on to your Parcel Master and adds a button that takes the parcel.
 // @match        https://my.dpd.de/*
 // @grant        GM_xmlhttpRequest
@@ -147,6 +147,12 @@
       ? note.firstChild.textContent.replace(/\s+/g, " ").trim()
       : "";
     const when = /\b(\d{1,2})\.(\d{1,2})\.(\d{4}),?\s+(\d{1,2}):(\d{2})\b/.exec(text(note));
+    // What the driver says before the parcel is handed over, such as that
+    // nobody was met: again the first line only.
+    const said = part("labParcelMessage");
+    const message = said && said.firstChild && said.firstChild.nodeType === Node.TEXT_NODE
+      ? said.firstChild.textContent.replace(/\s+/g, " ").trim().slice(0, 300)
+      : "";
     const stage = /status_(\d+)\./.exec((part("imgDeliverStatus") || {}).src || "");
     // Which parts the page shows, by name only: tells what else there is to read.
     const parts = [];
@@ -164,6 +170,7 @@
       history: history,
       stage: stage ? Number(stage[1]) : null,
       note: first,
+      message: message,
       when: when ? when[3] + "-" + when[2].padStart(2, "0") + "-" + when[1].padStart(2, "0") + "T" + when[4].padStart(2, "0") + ":" + when[5] : "",
       van: van,
       home: van ? spot("House") : null, // only of use next to the van
@@ -256,6 +263,7 @@
       status: fresh.status || shown.status,
       stage: fresh.stage === null ? shown.stage : fresh.stage,
       note: fresh.note || shown.note,
+      message: fresh.message || shown.message,
       when: fresh.when || shown.when,
       window: fresh.window || shown.window,
       van: live ? shown.van : fresh.van,

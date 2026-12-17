@@ -51,7 +51,9 @@ _STEPS = (
         re.compile(
             r"nicht (zugestellt|angetroffen|zustellbar|möglich)|konnte nicht|zustellversuch"
             r"|zustellhindernis|annahme verweigert|beschädigt|verzöger|fehlgeleitet"
-            r"|could not|not (be )?delivered|unsuccessful|refused|damaged|delay|misrouted",
+            r"|\b(sie|dich|euch) verpasst\b|komme noch ?(ein)?mal"
+            r"|could not|not (be )?delivered|unsuccessful|refused|damaged|delay|misrouted"
+            r"|missed you|sorry we missed|try again",
             re.I,
         ),
         Status.PROBLEM,
@@ -110,6 +112,11 @@ def _words(value: Any) -> str:
     if isinstance(value, list):
         value = " ".join(str(part).strip() for part in value[:10] if isinstance(part, str))
     return value.strip()[:MAX_TEXT] if isinstance(value, str) else ""
+
+
+def _opening(text: str) -> str:
+    """The first two sentences of a message: the news, without the advice after it."""
+    return " ".join(re.split(r"(?<=[.!?])\s+", text)[:2])
 
 
 def _time(value: Any) -> datetime | None:
@@ -243,6 +250,11 @@ class DpdDe(CarrierModule):
             # The driver's note says most; the label below the bar is the fallback.
             told = [_words(parcel.get(key)) for key in ("note", "status")]
             told = [words for words in told if words]
+            # What the driver says on the way counts where it changes things, such
+            # as nobody met; "is out for delivery" the label says already.
+            message = _opening(_words(parcel.get("message")))
+            if message and step_status(message) in _SETTLING:
+                told.insert(0, message)
             now = datetime.now()
             steps = page_steps(parcel.get("steps"), now.date())
             eta_from, eta_to = _window(parcel.get("window"), now)
