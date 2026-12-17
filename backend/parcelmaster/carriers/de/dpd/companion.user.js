@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DPD
 // @namespace    parcel-master
-// @version      2
+// @version      3
 // @description  Passes what DPD's parcel page shows you on to your Parcel Master and adds a button that takes the parcel.
 // @match        https://my.dpd.de/*
 // @grant        GM_xmlhttpRequest
@@ -13,23 +13,28 @@
 // the postal code, its state and the van on a map. This script reads from what
 // the page displays and hands it to your own server: the parcel number, the
 // steps, the sender's name, the state in DPD's words, when it was delivered,
-// and where the van and the destination are while the van is on its way. It asks DPD nothing by itself, leaves the recipient's name and
-// address out and sends nothing anywhere else.
+// and, on the delivery day, what the live view tells: the delivery window,
+// the stops left, and where the van and the destination are. The page renews
+// that view by itself, and each change is passed on. The script asks DPD
+// nothing by itself, leaves the recipient's name and address out and sends
+// nothing anywhere else.
 (function () {
   "use strict";
   const SERVER = "__SERVER__";
   const PREFIX = "ContentPlaceHolder1_";
+  const LIVE = "modLiveTracking_"; // the live view keeps its parts under this name
   const german = (document.documentElement.lang || navigator.language || "").startsWith("de");
   const TEXT = german
-    ? { take: "In Parcel Master importieren", taken: "In Parcel Master ✓", wait: "Vorgeschlagen in Parcel Master · jetzt importieren" }
-    : { take: "Import into Parcel Master", taken: "In Parcel Master ✓", wait: "Suggested in Parcel Master · import now" };
+    ? { take: "In Parcel Master importieren", taken: "In Parcel Master ✓", wait: "Vorgeschlagen in Parcel Master · jetzt importieren", going: "In Zustellung" }
+    : { take: "Import into Parcel Master", taken: "In Parcel Master ✓", wait: "Suggested in Parcel Master · import now", going: "Out for delivery" };
   let parcel = null; // what the page shows right now
   let others = []; // the other parcels in the page's list
   let known = ""; // "tracked" | "suggested" | "unknown"
   let last = "";
 
+  // A part of the page by its name; the live view has its own of some.
   function part(name) {
-    return document.getElementById(PREFIX + name);
+    return document.getElementById(PREFIX + name) || document.getElementById(PREFIX + LIVE + name);
   }
 
   function text(node) {
@@ -41,6 +46,29 @@
     const lat = Number((part("hidPos" + name + "Lat") || {}).value);
     const lng = Number((part("hidPos" + name + "Lng") || {}).value);
     return Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0) ? [lat, lng] : null;
+  }
+
+  function pad(value) {
+    return String(value).padStart(2, "0");
+  }
+
+  // The window of the live view, "Heute, 13:54-14:54", as two local times.
+  function span() {
+    const words = text(part("labParcelDeliveryDateTxt"));
+    const hours = /(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})/.exec(words);
+    if (!hours) return null;
+    const day = new Date();
+    const dated = /(\d{1,2})\.(\d{1,2})\./.exec(words);
+    if (/^(morgen|tomorrow)/i.test(words)) {
+      day.setDate(day.getDate() + 1);
+    } else if (dated) {
+      day.setMonth(Number(dated[2]) - 1, Number(dated[1]));
+      if (day.getTime() < Date.now() - 60 * 86400000) day.setFullYear(day.getFullYear() + 1);
+    } else if (!/^(heute|today)/i.test(words)) {
+      return null; // a day the script cannot name
+    }
+    const on = day.getFullYear() + "-" + pad(day.getMonth() + 1) + "-" + pad(day.getDate()) + "T";
+    return { from: on + pad(hours[1]) + ":" + hours[2], to: on + pad(hours[3]) + ":" + hours[4] };
   }
 
   // The parcel as the page shows it, or null where it shows none.
@@ -57,8 +85,21 @@
       const day = text(part("labStatus" + name + "Date"));
       if (words && /^\d{1,2}\.\d{1,2}\.$/.test(day)) steps.push({ step: name, text: words, day: day });
     }
-    const status = text(part("labDeliveryStatus")) || (steps.length ? steps[steps.length - 1].text : "");
-    if (!status) return null;
+    const van = spot("Car");
+    const left = /\d{1,3}/.exec(text(part("labParcelStop")));
+    const stops = left ? Number(left[0]) : null;
+    const slot = span();
+    // The state in DPD's words: below the bar, else the last step, else the
+    // parcel's line in the list. A van on its round says it without words.
+    let status = text(part("labDeliveryStatus")) || (steps.length ? steps[steps.length - 1].text : "");
+    if (!status) {
+      for (const entry of document.querySelectorAll("a.btnSelectParcel")) {
+        const own = ((entry.querySelector('input[id*="hidParcelNo"]') || {}).value || "").replace(/\s/g, "");
+        if (own === number) status = text(entry.querySelector(".parcelDeliveryStatus")).split(" - ")[0];
+      }
+    }
+    if (!status && (van || stops !== null)) status = TEXT.going;
+    if (!status && !slot) return null;
     // The driver's note: its first line is the news, the lines after it name
     // who took the parcel and when. Only the first line and the time are read.
     const note = part("labParcelMessageRating");
@@ -67,15 +108,17 @@
       : "";
     const when = /\b(\d{1,2})\.(\d{1,2})\.(\d{4}),?\s+(\d{1,2}):(\d{2})\b/.exec(text(note));
     const stage = /status_(\d+)\./.exec((part("imgDeliverStatus") || {}).src || "");
-    const van = spot("Car");
     // Which parts the page shows, by name only: tells what else there is to read.
-    const box = part("panParcelInfo") || part("panNoAuthorization");
-    const parts = box
-      ? [...box.querySelectorAll('[id^="' + PREFIX + '"]')].map((node) => node.id.slice(PREFIX.length)).slice(0, 60)
-      : [];
+    const parts = [];
+    for (const box of [part("panParcelInfo") || part("panNoAuthorization"), part("panLiveTracking")]) {
+      if (!box) continue;
+      for (const node of box.querySelectorAll('[id^="' + PREFIX + '"]')) {
+        if (parts.length < 80) parts.push(node.id.slice(PREFIX.length));
+      }
+    }
     return {
       number: number,
-      sender: text(part("labParcelName")),
+      sender: text(part("labParcelName")) || text(part("labParcelFromHead")),
       status: status,
       steps: steps,
       stage: stage ? Number(stage[1]) : null,
@@ -83,6 +126,8 @@
       when: when ? when[3] + "-" + when[2].padStart(2, "0") + "-" + when[1].padStart(2, "0") + "T" + when[4].padStart(2, "0") + ":" + when[5] : "",
       van: van,
       home: van ? spot("House") : null, // only of use next to the van
+      window: slot,
+      stops: stops,
       parts: parts,
     };
   }
@@ -139,7 +184,7 @@
         send(true);
       });
     }
-    const anchor = part("panParcelInfo") || part("panNoAuthorization");
+    const anchor = part("panParcelInfo") || part("panNoAuthorization") || part("panLiveTracking");
     const look =
       "display:block;width:fit-content;margin:12px 0;padding:10px 18px;border:0;border-radius:999px;" +
       "background:#4b45a8;color:#fff;font:inherit;font-weight:700;" +

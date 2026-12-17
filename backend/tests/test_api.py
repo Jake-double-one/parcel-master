@@ -1238,6 +1238,42 @@ def test_the_dpd_page_shows_the_van_only_while_it_is_on_its_way(client):
     assert card["parcels"][0]["map"]["van"] == [50.1, 8.1]
 
 
+def test_the_dpd_live_view_keeps_the_card_up_to_date(client):
+    from datetime import datetime, timedelta
+
+    start = datetime.now().replace(hour=13, minute=54, second=0, microsecond=0)
+    window = {
+        "from": start.isoformat(timespec="minutes"),
+        "to": (start + timedelta(hours=1)).isoformat(timespec="minutes"),
+    }
+    # The live view alone: the script says "out for delivery" where the van is on its round.
+    live = dpd_page(
+        status="In Zustellung", stage=None, note="", when="", van=[50.1, 8.1], home=[50.2, 8.2],
+        window=window, stops=29,
+    )  # fmt: skip
+    client.post("/api/companion/de.dpd", json={**live, "take": ["10000000000001"]})
+    [card] = client.get("/api/shipments").json()
+    parcel = card["parcels"][0]
+    assert parcel["status"] == "out_for_delivery"
+    assert parcel["extra"]["stops_left"] == "29" and parcel["map"]["van"] == [50.1, 8.1]
+    assert parcel["eta_from"] and parcel["eta_to"] and parcel["eta_from"] < parcel["eta_to"]
+    first = parcel["eta_from"]
+
+    # The page renews the view: fewer stops, a later window, the van elsewhere.
+    later = {k: (start + timedelta(minutes=m)).isoformat(timespec="minutes")
+             for k, m in (("from", 20), ("to", 80))}  # fmt: skip
+    moved = dpd_page(
+        status="In Zustellung", stage=None, note="", when="", van=[50.15, 8.15], home=[50.2, 8.2],
+        window=later, stops=4,
+    )  # fmt: skip
+    client.post("/api/companion/de.dpd", json=moved)
+    [card] = client.get("/api/shipments").json()
+    parcel = card["parcels"][0]
+    assert parcel["extra"]["stops_left"] == "4" and parcel["map"]["van"] == [50.15, 8.15]
+    assert parcel["eta_from"] > first
+    assert len(parcel["events"]) == 1  # the same state told again is no new step
+
+
 def test_a_parcel_of_unclear_carrier_seen_on_dpds_page_is_dpds(client):
     store = client.app.state.pm.store
     made = client.post(

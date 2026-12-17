@@ -4,7 +4,7 @@ DPD tells about a parcel only to a person in a browser: who enters the number
 on its website and solves a captcha. So nothing is asked from here. The
 companion script passes on what DPD's parcel page (my.dpd.de) shows the user:
 the steps with their days, the state, the time of delivery and, on the
-delivery day, where the van is.
+delivery day, the live view: the window, the stops left and where the van is.
 """
 
 from __future__ import annotations
@@ -170,6 +170,27 @@ def _spot(value: Any) -> tuple[float, float] | None:
     return float(value[0]), float(value[1])
 
 
+def _window(value: Any, now: datetime) -> tuple[datetime | None, datetime | None]:
+    """The delivery window of the page's live view: two local times not far from now."""
+    if not isinstance(value, dict):
+        return None, None
+    start, end = _time(value.get("from")), _time(value.get("to"))
+    if start is None or end is None or start.tzinfo or end.tzinfo:
+        return None, None
+    if not timedelta(0) <= end - start <= timedelta(hours=12):
+        return None, None
+    if not now - timedelta(days=2) <= start <= now + timedelta(days=8):
+        return None, None
+    return start, end
+
+
+def _stops(value: Any) -> int | None:
+    """The stops the van still makes before this parcel, as the page counts them."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 1000:
+        return None
+    return value
+
+
 class DpdDe(CarrierModule):
     id = "de.dpd"
     country = "de"
@@ -196,8 +217,22 @@ class DpdDe(CarrierModule):
             # The driver's note says most; the label below the bar is the fallback.
             told = [_words(parcel.get(key)) for key in ("note", "status")]
             told = [words for words in told if words]
-            steps = page_steps(parcel.get("steps"), datetime.now().date())
+            now = datetime.now()
+            steps = page_steps(parcel.get("steps"), now.date())
+            eta_from, eta_to = _window(parcel.get("window"), now)
+            stops = _stops(parcel.get("stops"))
             if not told and not steps:
+                if eta_from is None:
+                    continue
+                # The live view alone, with no word on the state: only the window is news.
+                result = TrackingResult(
+                    status=Status.OUT_FOR_DELIVERY,
+                    eta_from=eta_from,
+                    eta_to=eta_to,
+                    stops_left=stops,
+                    live_only=True,
+                )
+                shown.append((number, parcel, result))
                 continue
             status = next(
                 (s for s in map(step_status, told) if s is not Status.IN_TRANSIT),
@@ -220,12 +255,17 @@ class DpdDe(CarrierModule):
                 continue
             van, home = _spot(parcel.get("van")), _spot(parcel.get("home"))
             going = status not in (Status.DELIVERED, Status.RETURNED)
+            if going and status is Status.IN_TRANSIT and (van or stops is not None):
+                status = Status.OUT_FOR_DELIVERY  # the van is on its round with it
             result = TrackingResult(
                 status=status,
                 description=told[0],
                 collect=True,  # the page shows the state, not the way there
                 told_at=_time(parcel.get("when")) if not going else None,
-                keep_window=True,
+                eta_from=eta_from if going else None,
+                eta_to=eta_to if going else None,
+                keep_window=not going or eta_from is None,
+                stops_left=stops if going else None,
                 van=van if going else None,
                 home=home if going and van else None,
             )
@@ -258,6 +298,7 @@ class DpdDe(CarrierModule):
             lines.append(
                 f"{number} ({'tracked' if number in known else 'not tracked'}), {result.status}"
                 f", stage {parcel.get('stage')!r:.6}, van {'yes' if result.van else 'no'}"
+                f", window {'yes' if result.eta_from else 'no'}, stops {result.stops_left}"
                 f", parts {' '.join(names)}"
             )
         return lines

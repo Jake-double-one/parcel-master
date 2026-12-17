@@ -787,3 +787,60 @@ def test_dpd_page_lists_the_steps_with_their_days():
     page = {"number": "10000000000001", "status": "Paket zugestellt", "steps": listed}
     [(_, result)] = DPD.take_from_companion({"parcels": [page]})
     assert result.status is Status.DELIVERED and len(result.events) == 4 and not result.collect
+
+
+def test_dpd_live_view_brings_window_stops_and_the_van():
+    from datetime import datetime, timedelta
+
+    today = datetime.now().replace(hour=13, minute=54, second=0, microsecond=0)
+    window = {
+        "from": today.isoformat(timespec="minutes"),
+        "to": (today + timedelta(hours=1)).isoformat(timespec="minutes"),
+    }
+    page = {
+        "number": "10000000000001",
+        "sender": "Beispiel Shop",
+        "status": "In Zustellung",
+        "van": [50.12345, 8.23456],
+        "home": [50.1, 8.2],
+        "window": window,
+        "stops": 29,
+    }
+    [(number, result)] = DPD.take_from_companion({"parcels": [page]})
+    assert number == "10000000000001" and result.status is Status.OUT_FOR_DELIVERY
+    assert (result.eta_from, result.eta_to) == (today, today + timedelta(hours=1))
+    assert result.stops_left == 29 and result.van == (50.12345, 8.23456)
+    assert result.collect and not result.keep_window and not result.live_only
+    [line] = DPD.describe_companion_news({"parcels": [page]}, {"10000000000001"})
+    assert "window yes, stops 29" in line
+
+    # Words DPD has for "on its way" give way to the van that is on its round.
+    [(_, moving)] = DPD.take_from_companion({"parcels": [{**page, "status": "Paket unterwegs"}]})
+    assert moving.status is Status.OUT_FOR_DELIVERY
+    # A window alone, with no word on the state, changes nothing but the window.
+    bare = {"number": "10000000000001", "window": window}
+    [(_, only)] = DPD.take_from_companion({"parcels": [bare]})
+    assert only.live_only and only.eta_from == today and only.stops_left is None
+    # Once delivered, the live view has nothing more to say.
+    done = {**page, "status": "Paket zugestellt"}
+    [(_, arrived)] = DPD.take_from_companion({"parcels": [done]})
+    assert arrived.status is Status.DELIVERED and arrived.keep_window
+    assert arrived.eta_from is None and arrived.stops_left is None and arrived.van is None
+
+    # What does not make sense is left out, not believed.
+    odd = [
+        {"from": "bald", "to": "später"},
+        {"from": window["to"], "to": window["from"]},  # ends before it begins
+        {"from": "2031-01-01T10:00", "to": "2031-01-01T11:00"},  # years away
+        {"from": window["from"] + "+01:00", "to": window["to"] + "+01:00"},
+        "13:54-14:54",
+    ]
+    for value in odd:
+        assert (
+            DPD.take_from_companion({"parcels": [{"number": "10000000000001", "window": value}]})
+            == []
+        )
+        [(_, kept)] = DPD.take_from_companion(
+            {"parcels": [{**page, "window": value, "stops": True}]}
+        )
+        assert kept.eta_from is None and kept.keep_window and kept.stops_left is None
