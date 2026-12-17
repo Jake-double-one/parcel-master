@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DPD
 // @namespace    parcel-master
-// @version      3
+// @version      4
 // @description  Passes what DPD's parcel page shows you on to your Parcel Master and adds a button that takes the parcel.
 // @match        https://my.dpd.de/*
 // @grant        GM_xmlhttpRequest
@@ -13,8 +13,8 @@
 // the postal code, its state and the van on a map. This script reads from what
 // the page displays and hands it to your own server: the parcel number, the
 // steps, the sender's name, the state in DPD's words, when it was delivered,
-// and, on the delivery day, what the live view tells: the delivery window,
-// the stops left, and where the van and the destination are. The page renews
+// and, on the delivery day, the delivery window (from the driver's message or
+// the live view), the stops left, and where the van and the destination are. The page renews
 // that view by itself, and each change is passed on. The script asks DPD
 // nothing by itself, leaves the recipient's name and address out and sends
 // nothing anywhere else.
@@ -52,23 +52,36 @@
     return String(value).padStart(2, "0");
   }
 
-  // The window of the live view, "Heute, 13:54-14:54", as two local times.
-  function span() {
-    const words = text(part("labParcelDeliveryDateTxt"));
-    const hours = /(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})/.exec(words);
-    if (!hours) return null;
+  // A delivery window in the page's words, as two local times: "Heute,
+  // 13:54-14:54" in the live view, "heute zwischen 14:08 und 14:38 Uhr" in
+  // the driver's message.
+  function hours(words) {
+    const found = /(\d{1,2}):(\d{2})\s*(?:Uhr\s*)?(?:[-–]|und|and|bis|to)\s*(\d{1,2}):(\d{2})/i.exec(words);
+    if (!found) return null;
     const day = new Date();
     const dated = /(\d{1,2})\.(\d{1,2})\./.exec(words);
-    if (/^(morgen|tomorrow)/i.test(words)) {
-      day.setDate(day.getDate() + 1);
+    if (/(^|[^a-zäöü])(heute|today)(?![a-zäöü])/i.test(words)) {
+      // today, as the day stands
     } else if (dated) {
       day.setMonth(Number(dated[2]) - 1, Number(dated[1]));
       if (day.getTime() < Date.now() - 60 * 86400000) day.setFullYear(day.getFullYear() + 1);
-    } else if (!/^(heute|today)/i.test(words)) {
+    } else if (/(^|[^a-zäöü])(?<!guten\s)(morgen|tomorrow)(?![a-zäöü])/i.test(words)) {
+      day.setDate(day.getDate() + 1); // "morgen", not the greeting
+    } else {
       return null; // a day the script cannot name
     }
     const on = day.getFullYear() + "-" + pad(day.getMonth() + 1) + "-" + pad(day.getDate()) + "T";
-    return { from: on + pad(hours[1]) + ":" + hours[2], to: on + pad(hours[3]) + ":" + hours[4] };
+    return { from: on + pad(found[1]) + ":" + found[2], to: on + pad(found[3]) + ":" + found[4] };
+  }
+
+  // The driver's message names the closest window, then the live view, then
+  // the line below the parcel's name.
+  function span() {
+    for (const name of ["labParcelMessage", "labParcelDeliveryDateTxt", "labDeliveryDate"]) {
+      const found = hours(text(part(name)));
+      if (found) return found;
+    }
+    return null;
   }
 
   // The parcel as the page shows it, or null where it shows none.
