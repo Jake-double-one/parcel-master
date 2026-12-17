@@ -3,7 +3,8 @@
 DPD tells about a parcel only to a person in a browser: who enters the number
 on its website and solves a captcha. So nothing is asked from here. The
 companion script passes on what DPD's parcel page (my.dpd.de) shows the user:
-the steps with their days, the state, the time of delivery and, on the
+the steps with their days or, once the user opens it, the scans with time and
+place, the state, the time of delivery and, on the
 delivery day, the live view: the window, the stops left and where the van is.
 """
 
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -161,6 +162,25 @@ def page_steps(value: Any, today: date) -> list[TrackingEvent]:
     return events
 
 
+def page_history(value: Any) -> list[TrackingEvent]:
+    """The scans DPD's page lists once its history is opened, newest first."""
+    events = []
+    for scan in value[:60] if isinstance(value, list) else []:
+        if not isinstance(scan, dict):
+            continue
+        text, when = _words(scan.get("text")).rstrip(". "), _time(scan.get("when"))
+        if not text or when is None or when.tzinfo:
+            continue
+        place = _words(scan.get("place"))[:80] or None
+        events.append(TrackingEvent(when, step_status(text), text, place))
+    events.sort(key=lambda event: event.timestamp, reverse=True)
+    return events
+
+
+#: States that outrank a history read earlier: the page may still hold the old list.
+_SETTLING = (Status.DELIVERED, Status.RETURNED, Status.READY_FOR_PICKUP, Status.PROBLEM)
+
+
 def _spot(value: Any) -> tuple[float, float] | None:
     """A place as the page names it: latitude and longitude."""
     if not isinstance(value, list) or len(value) != 2:
@@ -221,6 +241,39 @@ class DpdDe(CarrierModule):
             steps = page_steps(parcel.get("steps"), now.date())
             eta_from, eta_to = _window(parcel.get("window"), now)
             stops = _stops(parcel.get("stops"))
+            history = page_history(parcel.get("history"))
+            if history:
+                # The scans as DPD lists them: the real history, with time and place.
+                events, newest = history, history[0]
+                later = next(
+                    (
+                        (state, words)
+                        for state, words in zip(map(step_status, told), told, strict=True)
+                        if state in _SETTLING and state is not newest.status
+                    ),
+                    None,
+                )
+                if later:
+                    # The list was read before this happened; what the page says now leads.
+                    since = _time(parcel.get("when")) or datetime.now(UTC)
+                    newest = TrackingEvent(since, later[0], later[1])
+                    events = [newest, *history]
+                going = newest.status not in (Status.DELIVERED, Status.RETURNED)
+                van = _spot(parcel.get("van")) if going else None
+                result = TrackingResult(
+                    status=newest.status,
+                    description=newest.description,
+                    location=newest.location,
+                    events=events,
+                    eta_from=eta_from if going else None,
+                    eta_to=eta_to if going else None,
+                    keep_window=not going or eta_from is None,
+                    stops_left=stops if going else None,
+                    van=van,
+                    home=_spot(parcel.get("home")) if van else None,
+                )
+                shown.append((number, parcel, result))
+                continue
             if not told and not steps:
                 if eta_from is None:
                     continue
@@ -299,6 +352,7 @@ class DpdDe(CarrierModule):
                 f"{number} ({'tracked' if number in known else 'not tracked'}), {result.status}"
                 f", stage {parcel.get('stage')!r:.6}, van {'yes' if result.van else 'no'}"
                 f", window {'yes' if result.eta_from else 'no'}, stops {result.stops_left}"
+                f", {len(result.events)} event(s)"
                 f", parts {' '.join(names)}"
             )
         return lines

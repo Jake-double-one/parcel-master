@@ -844,3 +844,59 @@ def test_dpd_live_view_brings_window_stops_and_the_van():
             {"parcels": [{**page, "window": value, "stops": True}]}
         )
         assert kept.eta_from is None and kept.keep_window and kept.stops_left is None
+
+
+def test_dpd_history_brings_the_scans_with_time_and_place():
+    from datetime import datetime
+
+    scans = [
+        {"when": "2026-12-17T08:14", "text": "In Zustellung.", "place": "Musterstadt (DE)"},
+        {
+            "when": "2026-12-17T04:29",
+            "text": "Im Paketzustellzentrum.",
+            "place": "Musterstadt (DE)",
+        },
+        {"when": "2026-12-14T17:11", "text": "Paket unterwegs.", "place": "Beispielort (DE)"},
+        {"when": "2026-12-14T16:27", "text": "Paket an DPD übergeben", "place": "Beispielort (DE)"},
+        {
+            "when": "2026-12-14T09:00",
+            "text": "Auftragsdaten übermittelt",
+            "place": "DPD Datenzentrum",
+        },
+        {"when": "bald", "text": "x"},
+        {"when": "2026-12-14T09:00+01:00", "text": "x"},
+        "x",
+    ]
+    page = {"number": "10000000000001", "status": "In Zustellung", "history": scans}
+    [(_, result)] = DPD.take_from_companion({"parcels": [page]})
+    assert result.status is Status.OUT_FOR_DELIVERY and not result.collect
+    assert result.description == "In Zustellung" and result.location == "Musterstadt (DE)"
+    assert [event.status for event in result.events] == [
+        Status.OUT_FOR_DELIVERY,
+        Status.IN_TRANSIT,
+        Status.IN_TRANSIT,
+        Status.IN_TRANSIT,
+        Status.REGISTERED,
+    ]
+    assert result.events[0].timestamp == datetime(2026, 12, 17, 8, 14)
+    assert result.events[-1].location == "DPD Datenzentrum"
+
+    # The list was read in the morning; by now the page says the parcel arrived.
+    done = {
+        **page,
+        "status": "Paket zugestellt",
+        "note": "Erfolgreich zugestellt.",
+        "when": "2026-12-17T14:20",
+    }
+    [(_, arrived)] = DPD.take_from_companion({"parcels": [done]})
+    assert arrived.status is Status.DELIVERED and len(arrived.events) == 6
+    assert arrived.events[0].timestamp == datetime(2026, 12, 17, 14, 20)
+    assert arrived.events[0].description == "Erfolgreich zugestellt."
+    # A list that already ends with the delivery is left as it is.
+    full = [
+        {"when": "2026-12-17T14:20", "text": "Zugestellt.", "place": "Musterstadt (DE)"},
+        *scans,
+    ]
+    [(_, whole)] = DPD.take_from_companion({"parcels": [{**done, "history": full}]})
+    assert whole.status is Status.DELIVERED and len(whole.events) == 6
+    assert whole.events[0].location == "Musterstadt (DE)"

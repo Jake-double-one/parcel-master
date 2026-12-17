@@ -10,6 +10,6 @@
     }
   },
   "companion": {
-    "help": "DPD only answers in a browser: solve the captcha behind the shipment's link. So Parcel Master looks nothing up itself. While you have the parcel open on my.dpd.de, the script passes on what the page shows: the steps with their days, the state, the time of delivery and, on the delivery day, the live view: the delivery window, the stops left and where the van is. DPD's page renews that view by itself, so leave it open and the card follows. A button takes the shipment into Parcel Master."
+    "help": "DPD only answers in a browser: solve the captcha behind the shipment's link. So Parcel Master looks nothing up itself. While you have the parcel open on my.dpd.de, the script passes on what the page shows: the steps with their days, the state, once you open the history there also the scans with time and place, the time of delivery and, on the delivery day, the live view: the delivery window, the stops left and where the van is. DPD's page renews that view by itself, so leave it open and the card follows. A button takes the shipment into Parcel Master."
   }
 }

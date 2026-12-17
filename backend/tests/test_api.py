@@ -1383,3 +1383,47 @@ def test_a_shipment_with_a_long_name_from_a_shop_can_still_be_edited(client, cap
     assert refused.status_code == 422
     assert "body.title: string_too_long" in caplog.text
     assert "secret" not in caplog.text
+
+
+def test_the_dpd_history_replaces_what_was_gathered_step_by_step(client):
+    going = dpd_page(status="In Zustellung", stage=5, note="", when="")
+    client.post("/api/companion/de.dpd", json={**going, "take": ["10000000000001"]})
+    [card] = client.get("/api/shipments").json()
+    assert len(card["parcels"][0]["events"]) == 1
+
+    scans = [
+        {"when": "2026-12-17T08:14", "text": "In Zustellung.", "place": "Musterstadt (DE)"},
+        {
+            "when": "2026-12-17T04:29",
+            "text": "Im Paketzustellzentrum.",
+            "place": "Musterstadt (DE)",
+        },
+        {
+            "when": "2026-12-14T09:00",
+            "text": "Auftragsdaten übermittelt",
+            "place": "DPD Datenzentrum",
+        },
+    ]
+    opened = dpd_page(status="In Zustellung", stage=5, note="", when="", history=scans)
+    client.post("/api/companion/de.dpd", json=opened)
+    parcel = client.get("/api/shipments").json()[0]["parcels"][0]
+    assert parcel["status"] == "out_for_delivery" and parcel["location"] == "Musterstadt (DE)"
+    assert [event["description"] for event in parcel["events"]] == [
+        "In Zustellung",
+        "Im Paketzustellzentrum",
+        "Auftragsdaten übermittelt",
+    ]
+    assert parcel["events"][0]["timestamp"].startswith("2026-12-17T07:14")  # Berlin, in UTC
+
+    # The history closed again, the same state told once more: nothing is added.
+    client.post("/api/companion/de.dpd", json=going)
+    parcel = client.get("/api/shipments").json()[0]["parcels"][0]
+    assert len(parcel["events"]) == 3
+    # The delivery, told without the list, joins the scans.
+    client.post("/api/companion/de.dpd", json=dpd_page(when="2026-12-17T14:20"))
+    cards = (
+        client.get("/api/shipments").json()
+        or client.get("/api/shipments", params={"archived": "true"}).json()
+    )
+    parcel = cards[0]["parcels"][0]
+    assert parcel["status"] == "delivered" and len(parcel["events"]) == 4

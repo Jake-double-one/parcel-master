@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DPD
 // @namespace    parcel-master
-// @version      4
+// @version      5
 // @description  Passes what DPD's parcel page shows you on to your Parcel Master and adds a button that takes the parcel.
 // @match        https://my.dpd.de/*
 // @grant        GM_xmlhttpRequest
@@ -10,6 +10,7 @@
 // ==/UserScript==
 
 // DPD shows a parcel's steps with their days on this page and, to who entered
+// the postal code, its scans with time and place once the history is opened,
 // the postal code, its state and the van on a map. This script reads from what
 // the page displays and hands it to your own server: the parcel number, the
 // steps, the sender's name, the state in DPD's words, when it was delivered,
@@ -98,6 +99,22 @@
       const day = text(part("labStatus" + name + "Date"));
       if (words && /^\d{1,2}\.\d{1,2}\.$/.test(day)) steps.push({ step: name, text: words, day: day });
     }
+    // The scans with time and place, once the parcel's history has been opened.
+    const history = [];
+    const scans = "modScanHistory_repScanHistory_labScan";
+    if (text(part("modScanHistory_labScanHistorySub")).replace(/\s/g, "") === number) {
+      for (let index = 0; index < 40; index++) {
+        const date = /(\d{1,2})\.(\d{1,2})\.(\d{4})/.exec(text(part(scans + "Date_" + index)));
+        const time = /(\d{1,2}):(\d{2})/.exec(text(part(scans + "Time_" + index)));
+        const words = text(part(scans + "Status_" + index));
+        if (!date || !time || !words) break;
+        history.push({
+          when: date[3] + "-" + pad(date[2]) + "-" + pad(date[1]) + "T" + pad(time[1]) + ":" + time[2],
+          text: words,
+          place: text(part(scans + "Location_" + index)),
+        });
+      }
+    }
     const van = spot("Car");
     const left = /\d{1,3}/.exec(text(part("labParcelStop")));
     const stops = left ? Number(left[0]) : null;
@@ -134,6 +151,7 @@
       sender: text(part("labParcelName")) || text(part("labParcelFromHead")),
       status: status,
       steps: steps,
+      history: history,
       stage: stage ? Number(stage[1]) : null,
       note: first,
       when: when ? when[3] + "-" + when[2].padStart(2, "0") + "-" + when[1].padStart(2, "0") + "T" + when[4].padStart(2, "0") + ":" + when[5] : "",
