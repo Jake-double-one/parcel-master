@@ -49,7 +49,8 @@ _STEPS = (
     ),
     (
         re.compile(
-            r"nicht (zugestellt|angetroffen|zustellbar|möglich)|konnte nicht|zustellversuch"
+            r"nicht (zugestellt|zustellen|angetroffen|zustellbar|möglich)|konnten? nicht"
+            r"|zustellversuch"
             r"|zustellhindernis|annahme verweigert|beschädigt|verzöger|fehlgeleitet"
             r"|\b(sie|dich|euch) verpasst\b|komme noch ?(ein)?mal"
             r"|could not|not (be )?delivered|unsuccessful|refused|damaged|delay|misrouted"
@@ -87,6 +88,7 @@ _STEPS = (
     (
         re.compile(
             r"\b(wurde|ist)\b(?:(?!\bwird\b)[^.]){0,80}?\b(zugestellt|abgeholt|übergeben)\b"
+            r"|\bwurde (hinterlegt in|abgestellt)\b"
             r"|^(paket )?(zugestellt|abgeholt)\b|erfolgreich zugestellt"
             r"|\b(has|was) been (delivered|collected)\b"
             r"|^delivered\b|^collected\b",
@@ -173,21 +175,45 @@ def page_steps(value: Any, today: date) -> list[TrackingEvent]:
 
 def page_history(value: Any) -> list[TrackingEvent]:
     """The scans DPD's page lists once its history is opened, newest first."""
-    events = []
-    for scan in value[:60] if isinstance(value, list) else []:
+    events: list[TrackingEvent] = []
+    scans = value[:60] if isinstance(value, list) else []
+    for scan in scans:
         if not isinstance(scan, dict):
             continue
         text, when = _words(scan.get("text")).rstrip(". "), _time(scan.get("when"))
         if not text or when is None or when.tzinfo:
             continue
+        status = step_status(text)
+        # Why it went wrong is worth keeping; who signed for a parcel is not ours to keep.
+        more = _words(scan.get("more")).rstrip(". ")
+        if more and Status.PROBLEM in (status, step_status(more)):
+            status, text = Status.PROBLEM, f"{text}. {more}"[:MAX_TEXT]
         place = _words(scan.get("place"))[:80] or None
-        events.append(TrackingEvent(when, step_status(text), text, place))
+        events.append(TrackingEvent(when, status, text, place))
+    # The page names the minute and lists the newest first: scans of one minute
+    # keep that order by seconds.
+    for index, event in enumerate(events):
+        after = sum(1 for other in events[index + 1 :] if other.timestamp == event.timestamp)
+        event.timestamp = event.timestamp.replace(second=min(59, after))
     events.sort(key=lambda event: event.timestamp, reverse=True)
     return events
 
 
+def _left_at(events: list[TrackingEvent]) -> tuple[str | None, str]:
+    """Where DPD says it left the parcel, and the scan that says so: "Briefkasten"."""
+    for event in events[:6]:
+        found = re.search(
+            r"\b(?:hinterlegt|abgestellt) in:?\s*(\S.{0,60})", event.description, re.I
+        )
+        if found:
+            return found.group(1).strip(), event.description
+    return None, ""
+
+
 #: States that outrank a history read earlier: the page may still hold the old list.
 _SETTLING = (Status.DELIVERED, Status.RETURNED, Status.READY_FOR_PICKUP, Status.PROBLEM)
+#: Where a parcel's way ends.
+_OVER = (Status.DELIVERED, Status.RETURNED)
 
 
 def _spot(value: Any) -> tuple[float, float] | None:
@@ -253,7 +279,8 @@ class DpdDe(CarrierModule):
             # What the driver says on the way counts where it changes things, such
             # as nobody met; "is out for delivery" the label says already.
             message = _opening(_words(parcel.get("message")))
-            if message and step_status(message) in _SETTLING:
+            over = any(step_status(words) in _OVER for words in told)
+            if message and step_status(message) in _SETTLING and not over:
                 told.insert(0, message)
             now = datetime.now()
             steps = page_steps(parcel.get("steps"), now.date())
@@ -267,7 +294,10 @@ class DpdDe(CarrierModule):
                     (
                         (state, words)
                         for state, words in zip(map(step_status, told), told, strict=True)
-                        if state in _SETTLING and state is not newest.status
+                        if state in _SETTLING
+                        and state is not newest.status
+                        # Nothing but its own end follows a parcel that arrived.
+                        and (newest.status not in _OVER or state in _OVER)
                     ),
                     None,
                 )
@@ -278,9 +308,14 @@ class DpdDe(CarrierModule):
                     events = [newest, *history]
                 going = newest.status not in (Status.DELIVERED, Status.RETURNED)
                 van = _spot(parcel.get("van")) if going else None
+                place, scan = _left_at(events) if newest.status is Status.DELIVERED else (None, "")
+                words = newest.description
+                if place and scan != words:
+                    words = f"{words}. {scan}"[:MAX_TEXT]  # delivered, and where to
                 result = TrackingResult(
                     status=newest.status,
-                    description=newest.description,
+                    description=words,
+                    left_at=place,
                     location=newest.location,
                     events=events,
                     eta_from=eta_from if going else None,

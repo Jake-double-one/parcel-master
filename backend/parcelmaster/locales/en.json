@@ -370,7 +370,8 @@
       "body": "Ready for pickup. {description}"
     },
     "delivered": {
-      "body": "Delivered by {carrier}."
+      "body": "Delivered by {carrier}.",
+      "left": "Delivered by {carrier}, left in: {place}."
     },
     "problem": {
       "body": "Problem at {carrier}: {description}",

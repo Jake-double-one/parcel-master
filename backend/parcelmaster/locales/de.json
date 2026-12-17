@@ -370,7 +370,8 @@
       "body": "Abholbereit. {description}"
     },
     "delivered": {
-      "body": "Zugestellt von {carrier}."
+      "body": "Zugestellt von {carrier}.",
+      "left": "Zugestellt von {carrier}, hinterlegt in: {place}."
     },
     "problem": {
       "body": "Problem bei {carrier}: {description}",

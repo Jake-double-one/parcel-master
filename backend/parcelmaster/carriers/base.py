@@ -70,6 +70,9 @@ class TrackingResult:
     #: Where the van is right now and where it is headed, as (latitude, longitude).
     van: tuple[float, float] | None = None
     home: tuple[float, float] | None = None
+    #: Where a delivered parcel was left when nobody took it in hand, in the
+    #: carrier's words: "Briefkasten".
+    left_at: str | None = None
 
 
 @dataclass(frozen=True)

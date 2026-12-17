@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DPD
 // @namespace    parcel-master
-// @version      7
+// @version      8
 // @description  Passes what DPD's parcel page shows you on to your Parcel Master and adds a button that takes the parcel.
 // @match        https://my.dpd.de/*
 // @grant        GM_xmlhttpRequest
@@ -122,6 +122,7 @@
           when: date[3] + "-" + pad(date[2]) + "-" + pad(date[1]) + "T" + pad(time[1]) + ":" + time[2],
           text: words,
           place: text(part(scans + "Location_" + index)),
+          more: text(part("modScanHistory_repScanHistory_labMoreInfoDescription_" + index)).slice(0, 300),
         });
       }
     }

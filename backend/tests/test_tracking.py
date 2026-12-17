@@ -830,3 +830,18 @@ def test_new_shipments_start_with_the_default_for_notifications():
     parcels = [{"carrier": "test", "tracking_number": "T3"}]
     loud = store.save_shipment(None, {**data, "notify": True}, parcels)
     assert store.get_shipment(loud)["notify"] == 1
+
+
+def test_a_parcel_left_somewhere_says_where_in_its_message(world):
+    store, module, registry, _, parcel_id = world
+    notifier = Notifier(store, registry, Translations({}), "mailto:test@example.org")
+    module.answers = [
+        TrackingResult(Status.OUT_FOR_DELIVERY, "On the van"),
+        TrackingResult(Status.DELIVERED, "Delivered", left_at="Briefkasten"),
+    ]
+    refresh(store, registry, parcel_id)
+    [notice] = refresh(store, registry, parcel_id)
+    assert notice.kind == "delivered"
+    assert notifier.compose(notice, "de")["body"] == (
+        "Zugestellt von Test Post, hinterlegt in: Briefkasten."
+    )

@@ -428,7 +428,11 @@ def record_result(
         notices.append(Notice("delivery_window", updated, {"window": window}))
     # The first answer for a parcel is not news: the user just added it.
     if parcel["last_success_at"] is not None and status != old_status:
-        notices.append(Notice(str(status), updated, {"description": result.description}))
+        told = {"description": result.description}
+        if status is Status.DELIVERED and result.left_at:
+            # Nobody took it in hand: say where to look for it.
+            told |= {"variant": "left", "place": result.left_at[:80]}
+        notices.append(Notice(str(status), updated, told))
     # A new step in the history, for who wants to hear of each one.
     if (
         parcel["last_success_at"] is not None

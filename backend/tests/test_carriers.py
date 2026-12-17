@@ -738,6 +738,10 @@ def test_dpd_recognises_its_numbers_and_links():
         ("Das Paket geht zurück an den Absender.", Status.RETURNED),
         ("Schade, ich habe Sie verpasst! Ich komme noch mal.", Status.PROBLEM),
         ("Sorry we missed you.", Status.PROBLEM),
+        ("Leider konnten wir Ihr Paket nicht zustellen.", Status.PROBLEM),
+        ("Paket wurde hinterlegt in: Briefkasten", Status.DELIVERED),
+        ("Erfolgreich zugestellt.", Status.DELIVERED),
+        ("Paket an DPD übergeben", Status.IN_TRANSIT),
         ("Out for delivery.", Status.OUT_FOR_DELIVERY),
         ("The parcel has been delivered.", Status.DELIVERED),
         ("The parcel could not be delivered.", Status.PROBLEM),
@@ -924,3 +928,46 @@ def test_dpd_driver_says_nobody_was_met():
     [(_, result)] = DPD.take_from_companion({"parcels": [{**page, "history": scans}]})
     assert result.status is Status.PROBLEM and len(result.events) == 2
     assert result.events[0].description.startswith("Schade")
+
+
+def test_dpd_history_of_a_parcel_left_behind_after_nobody_was_met():
+    from datetime import datetime
+
+    scans = [
+        {
+            "when": "2026-12-17T14:41",
+            "text": "Erfolgreich zugestellt.",
+            "place": "Musterstadt (DE)",
+        },
+        {"when": "2026-12-17T14:41", "text": "Paket wurde hinterlegt in: Briefkasten"},
+        {
+            "when": "2026-12-17T14:34",
+            "text": "Leider konnten wir Ihr Paket nicht zustellen.",
+            "more": "Der Empfänger wurde nicht angetroffen. Benachrichtigung wurde hinterlassen.",
+        },
+        {"when": "2026-12-17T08:14", "text": "In Zustellung.", "more": "Unterschrift: Erika M."},
+    ]
+    # The driver's message from before still stands on the page: the delivery leads.
+    missed = "Schade, ich habe Sie verpasst! Ich komme noch mal."
+    page = {"number": "10000000000001", "status": "In Zustellung", "message": missed}
+    [(_, result)] = DPD.take_from_companion({"parcels": [{**page, "history": scans}]})
+    assert result.status is Status.DELIVERED and result.left_at == "Briefkasten"
+    assert result.description == ("Erfolgreich zugestellt. Paket wurde hinterlegt in: Briefkasten")
+    assert [event.status for event in result.events] == [
+        Status.DELIVERED,
+        Status.DELIVERED,
+        Status.PROBLEM,
+        Status.OUT_FOR_DELIVERY,
+    ]
+    # Two scans of one minute stay in the order the page lists them.
+    assert result.events[0].timestamp > result.events[1].timestamp
+    assert result.events[1].timestamp.replace(second=0) == datetime(2026, 12, 17, 14, 41)
+    assert result.events[2].description == (
+        "Leider konnten wir Ihr Paket nicht zustellen. "
+        "Der Empfänger wurde nicht angetroffen. Benachrichtigung wurde hinterlassen"
+    )
+    assert result.events[3].description == "In Zustellung"  # who signed is left out
+
+    # Without the list: the label says it arrived, the old message says nobody was met.
+    [(_, result)] = DPD.take_from_companion({"parcels": [{**page, "status": "Paket zugestellt"}]})
+    assert result.status is Status.DELIVERED and result.description == "Paket zugestellt"
