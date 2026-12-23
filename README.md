@@ -56,7 +56,7 @@ to amazon.de like a browser and reads the orders of the last 30 days, every
 three hours. Each order with something on its way becomes a shipment. As soon
 as Amazon names carrier and tracking number and that carrier's module is set
 up, the parcel is handed over to it ("Amazon via DHL"); until then it shows
-the status Amazon reports, in Amazon's English wording.
+the status Amazon reports, put into the language you chose.
 
 Things to know:
 
@@ -78,14 +78,18 @@ Things to know:
 ## Run it
 
 ```bash
-docker run -d --name parcelmaster -p 8000:8000 -v parcelmaster-data:/data ghcr.io/jake-double-one/parcel-master:latest
+docker run -d --name parcelmaster -p 8000:8000 -v parcelmaster-data:/data ghcr.io/jake-double-one/parcel-master:main
 ```
 
 Or use the [docker-compose.yml](docker-compose.yml) in this repository. Then
 open <http://localhost:8000>, go to **Settings → Carriers** and enter your
 keys.
 
-Image tags: `latest` is the newest release, `main` follows the main branch.
+The app runs as user id 10001. A folder of your own mounted at `/data`, instead
+of the named volume, must be writable for that user.
+
+Image tags: `main` follows the main branch and is the one to use for now. A
+release will also carry its version and `latest`; none has been tagged yet.
 Which build runs is in the first line of the log and under Settings → Status,
 e.g. `Parcel Master 0.1.0, build 65c4e1f, companion script 1.11`.
 

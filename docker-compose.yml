@@ -1,6 +1,6 @@
 services:
   parcelmaster:
-    image: ghcr.io/jake-double-one/parcel-master:latest
+    image: ghcr.io/jake-double-one/parcel-master:main
     # build: .
     restart: unless-stopped
     ports:

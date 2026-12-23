@@ -3,7 +3,9 @@ name: Docker Image
 # Publishes ghcr.io/<owner>/parcel-master.
 #   :main               -> every push to main
 #   :<version>, :latest -> every tag v<version>
-# A weekly rebuild of main picks up security fixes in the base images.
+# A weekly rebuild of main picks up security fixes in the base images; it
+# builds without the cache, or nothing would be fetched anew.
+# Nothing is published unless the tests pass.
 
 on:
   push:
@@ -24,7 +26,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   publish:
+    needs: checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +63,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             PM_BUILD=${{ github.sha }}
+          no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
