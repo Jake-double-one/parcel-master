@@ -79,6 +79,13 @@ def order(reference="302-1", title="Kettle", **parcel):
     return ImportedShipment(reference, title, [ImportedParcel(**{**values, **parcel})])
 
 
+def news(notices):
+    """What is told of. The new line in the history comes along as a "step" only when
+    the clock moved on a second since the sync before, and is never sent beside the
+    change of status it belongs to."""
+    return [notice.kind for notice in notices if notice.kind != "step"]
+
+
 def sync(world, *answer):
     store, registry, shop, tmp_path = world
     shop.answer = list(answer)
@@ -117,7 +124,7 @@ def test_status_change_from_the_shop_is_news_and_history_grows(world):
     store = world[0]
     sync(world, order())
     notices = sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery"))
-    assert [n.kind for n in notices] == ["out_for_delivery"]
+    assert news(notices) == ["out_for_delivery"]
     assert sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery")) == []
     parcel = store.list_shipments(False)[0]["parcels"][0]
     assert [e["description"] for e in parcel["events"]] == ["Out for delivery", "Arriving tomorrow"]
@@ -964,7 +971,7 @@ def test_an_order_is_followed_closely_while_the_shop_brings_its_parcel(world, mo
     sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Arriving today", **window))
     notices = follow()
     assert fetched == ["302-1"]
-    assert [n.kind for n in notices] == ["delivered"]
+    assert news(notices) == ["delivered"]
     follow()
     assert fetched == ["302-1"]  # arrived: nothing left to follow
 
