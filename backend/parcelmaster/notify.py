@@ -17,6 +17,9 @@ from .tracking import Notice, in_window, timezone
 
 log = logging.getLogger(__name__)
 
+#: Seconds a push service gets to answer; one that never does must not hold up the rest.
+PUSH_TIMEOUT = 15
+
 STATUS_KINDS = ("out_for_delivery", "ready_for_pickup", "delivered", "problem")
 
 
@@ -187,6 +190,7 @@ class Notifier:
                     vapid_private_key=keys["private"],
                     vapid_claims={"sub": self.push_contact},
                     ttl=24 * 3600,
+                    timeout=PUSH_TIMEOUT,
                 )
                 sent += 1
             except WebPushException as error:

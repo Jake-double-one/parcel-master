@@ -243,7 +243,8 @@ class GlsDe(CarrierModule):
                         location=place.strip()[:100] or None if isinstance(place, str) else None,
                     )
                 )
-            events.sort(key=lambda event: event.timestamp, reverse=True)  # newest first
+            # Newest first; a time with a zone next to one without must not break the sort.
+            events.sort(key=lambda event: event.timestamp.replace(tzinfo=None), reverse=True)
             shown.append((number, parcel, events))
         return shown
 

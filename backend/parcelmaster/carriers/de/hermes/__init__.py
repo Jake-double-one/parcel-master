@@ -51,19 +51,23 @@ _RETURNED = re.compile(
 # zugestellt" and "konnte nicht zugestellt werden" must not match, and neither
 # "wurde geladen und wird heute zugestellt", where "wurde" belongs to the loading.
 _DELIVERED = re.compile(
-    r"DELIVERED|COLLECTED|wurde(?:(?!\bwird\b)[^.]){0,80}?(zugestellt|abgeholt|übergeben)"
+    # The bare codes count only as a whole: "NOT_DELIVERED" and "will be delivered" do not.
+    r"^(DELIVERED|COLLECTED)$"
+    r"|wurde(?:(?!\bwird\b|\ban hermes\b|\b(beim|vom) (versender|absender)\b)[^.]){0,80}?"
+    r"(zugestellt|abgeholt|übergeben)"
     r"|erfolgreich zugestellt"
     r"|(has|was) been (successfully )?(delivered|collected)|was delivered",
     re.I,
 )
 _FAILED = re.compile(
-    r"nicht (zugestellt|angetroffen|zustellbar|möglich)|zustellversuch|konnte nicht"
+    r"NOT_DELIVERED|nicht (zugestellt|angetroffen|zustellbar|möglich)|zustellversuch|konnte nicht"
     r"|could not be delivered|not (be )?delivered|nobody (was )?(at home|met)"
     r"|delivery attempt",
     re.I,
 )
 _READY_FOR_PICKUP = re.compile(
-    r"READY_FOR_COLLECTION|zur abholung bereit|abholbereit|liegt (im|in)[^.]{0,80}bereit"
+    r"READY_FOR_COLLECTION|DELIVERED_TO_PARCELSHOP|zur abholung bereit|abholbereit"
+    r"|liegt (im|in)[^.]{0,80}bereit"
     r"|ready for (collection|pick-?up)",
     re.I,
 )
@@ -77,6 +81,18 @@ _REGISTERED = re.compile(
     r"|has been announced|announced electronically",
     re.I,
 )
+
+
+#: The length kept of each text.
+MAX_TEXT = 300
+
+
+def _moment(event: TrackingEvent) -> float:
+    """A step's place in time, for sorting; 0 where the time is missing or absurd."""
+    try:
+        return event.timestamp.timestamp() if event.timestamp else 0
+    except (OverflowError, OSError, ValueError):
+        return 0
 
 
 def _parse_time(value: Any) -> datetime | None:
@@ -130,16 +146,18 @@ def parse_response(payload: Any) -> TrackingResult:
     shipment = payload[0] if isinstance(payload, list) and payload else payload
     if not isinstance(shipment, dict) or not shipment:
         raise CarrierError("not_found")
-    steps = [step for step in shipment.get("parcelProgress") or [] if isinstance(step, dict)]
+    progress = shipment.get("parcelProgress")
+    steps = [step for step in (progress if isinstance(progress, list) else [])[:200]]
+    steps = [step for step in steps if isinstance(step, dict)]
     events = [
         TrackingEvent(
             timestamp=_parse_time(step.get("timestamp")),
             status=_step_status(step),
-            description=str(step.get("historyText") or "").strip(),
+            description=str(step.get("historyText") or "").strip()[:MAX_TEXT],
         )
         for step in steps
     ]
-    events.sort(key=lambda event: event.timestamp.timestamp() if event.timestamp else 0)
+    events.sort(key=_moment)
     events.reverse()  # newest first, like everywhere else
 
     attributes = shipment.get("parcelAttributes")
@@ -279,7 +297,7 @@ class HermesDe(CarrierModule):
     def describe_companion_news(self, payload: Any, known: set[str]) -> list[str]:
         return [
             f"{number} ({'tracked' if number in known else 'not tracked'}), "
-            f"{len(shipment.get('parcelProgress') or [])} step(s)"
+            f"{len(p) if isinstance(p := shipment.get('parcelProgress'), list) else 0} step(s)"
             for number, shipment in self._shown(payload)
         ]
 

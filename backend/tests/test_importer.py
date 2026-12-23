@@ -3,6 +3,7 @@ import dataclasses
 import re
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -28,6 +29,9 @@ from parcelmaster.carriers.registry import Registry
 from parcelmaster.db import Store
 from parcelmaster.status import Status
 from parcelmaster.tracking import NEVER
+
+#: The zone the settings start with: times without a zone are read in it.
+BERLIN = ZoneInfo("Europe/Berlin")
 
 
 class Shop(ImporterModule):
@@ -299,7 +303,7 @@ def test_a_parcel_leaves_its_order_once_its_number_is_known(world):
 
 def test_an_arrived_parcel_that_comes_back_without_its_number_is_not_filed_twice(world):
     store = world[0]
-    today = datetime.now()
+    today = datetime.now(BERLIN).replace(tzinfo=None)
     arrived = {"status": Status.DELIVERED, "description": "Delivered today", "status_time": today}
     sent = [
         ImportedParcel(key="a", items=["Kettle"], tracking_number="XX1", **arrived),
@@ -878,7 +882,7 @@ def test_a_parcel_that_arrived_is_left_alone_by_later_syncs(world):
     arrived = {
         "status": Status.DELIVERED,
         "description": "Delivered",
-        "status_time": datetime.now(),
+        "status_time": datetime.now(BERLIN).replace(tzinfo=None),
     }
     sync(world, order(tracking_number="AB1", **arrived))
     before = store.list_shipments(False)[0]["parcels"][0]
@@ -927,7 +931,7 @@ def test_the_shop_is_asked_more_often_while_it_delivers_a_parcel_itself_today(wo
     arrived = {
         "status": Status.DELIVERED,
         "description": "Delivered",
-        "status_time": datetime.now(),
+        "status_time": datetime.now(BERLIN).replace(tzinfo=None),
     }
     sync(world, order(**arrived))
     assert importer.pace_minutes(store, shop, own) == 180
@@ -941,7 +945,11 @@ def test_an_order_is_followed_closely_while_the_shop_brings_its_parcel(world, mo
 
     def fetch(request, reference):
         fetched.append(reference)
-        return order(status=Status.DELIVERED, description="Delivered", status_time=datetime.now())
+        return order(
+            status=Status.DELIVERED,
+            description="Delivered",
+            status_time=datetime.now(BERLIN).replace(tzinfo=None),
+        )
 
     monkeypatch.setattr(shop, "fetch", fetch, raising=False)
 
@@ -951,7 +959,7 @@ def test_an_order_is_followed_closely_while_the_shop_brings_its_parcel(world, mo
     sync(world, order())  # on its way, no window: nothing to follow
     follow()
     assert fetched == []
-    now = datetime.now()
+    now = datetime.now(BERLIN).replace(tzinfo=None)
     window = {"eta_from": now - timedelta(minutes=5), "eta_to": now + timedelta(hours=1)}
     sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Arriving today", **window))
     notices = follow()
@@ -1129,7 +1137,7 @@ def test_stops_the_shop_names_reach_the_card_and_quicken_the_following(world, mo
     store, registry, shop, tmp_path = world
     monkeypatch.setattr(importer, "_followed", {})
     importer._set_state(store, shop.id, connected=True)
-    now = datetime.now()
+    now = datetime.now(BERLIN).replace(tzinfo=None)
     on_van = {
         "status": Status.OUT_FOR_DELIVERY,
         "description": "Arriving today",
@@ -1223,7 +1231,7 @@ def test_following_a_delivery_is_not_a_wish_of_the_user(world, monkeypatch):
     store, registry, shop, tmp_path = world
     monkeypatch.setattr(importer, "_followed", {})
     importer._set_state(store, shop.id, connected=True)
-    now = datetime.now()
+    now = datetime.now(BERLIN).replace(tzinfo=None)
     window = {"eta_from": now - timedelta(minutes=5), "eta_to": now + timedelta(hours=1)}
     sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Arriving today", **window))
     monkeypatch.setattr(shop, "fetch", lambda request, reference: order(), raising=False)

@@ -36,6 +36,10 @@ PAGE_URL = "https://my.dpd.de/redirect.aspx?action=1&pno={number}"
 #: The length kept of each text.
 MAX_TEXT = 300
 
+#: Words that, between "wurde" and the verb, make a sentence about something else
+#: than the arrival: what is about to happen, the hand-over to DPD, the sender's door.
+_NOT_THE_END = r"\bwird\b|\ban dpd\b|\b(beim|vom|bei dem|von dem) (versender|absender)\b|\bkann\b"
+
 # The sentences DPD uses, German and English. "Delivered" ends the tracking,
 # so it is asked last and never for what is about to happen or did not happen.
 _STEPS = (
@@ -62,7 +66,7 @@ _STEPS = (
     (
         re.compile(
             r"(paketshop|pickup|abholstation)[^.]{0,200}?(abgegeben|hinterlegt|bereit|zugestellt"
-            r"|noch nicht abgeholt)|zur abholung|abholbereit"
+            r"|noch nicht abgeholt)|zur abholung|abholbereit|kann abgeholt werden"
             r"|ready for (pick-?up|collection)"
             r"|(delivered|handed) to (a |the )?(pickup|parcel ?shop)",
             re.I,
@@ -87,11 +91,12 @@ _STEPS = (
     ),
     (
         re.compile(
-            r"\b(wurde|ist)\b(?:(?!\bwird\b)[^.]){0,80}?\b(zugestellt|abgeholt|übergeben)\b"
+            # Handed over to DPD, or collected at the sender, is the start, not the end.
+            rf"\b(wurde|ist)\b(?:(?!{_NOT_THE_END})[^.]){{0,80}}?\b(zugestellt|abgeholt|übergeben)\b"
             r"|\bwurde (hinterlegt in|abgestellt)\b"
-            r"|^(paket )?(zugestellt|abgeholt)\b|erfolgreich zugestellt"
-            r"|\b(has|was) been (delivered|collected)\b"
-            r"|^delivered\b|^collected\b",
+            r"|^(paket )?zugestellt\b|erfolgreich zugestellt"
+            r"|\b(has|was) been (delivered|collected)\b(?! (by|from) )"
+            r"|^delivered\b",
             re.I,
         ),
         Status.DELIVERED,
@@ -287,17 +292,24 @@ class DpdDe(CarrierModule):
             eta_from, eta_to = _window(parcel.get("window"), now)
             stops = _stops(parcel.get("stops"))
             history = page_history(parcel.get("history"))
-            if history:
-                # The scans as DPD lists them: the real history, with time and place.
-                events, newest = history, history[0]
+            # The scans as DPD lists them are the real history, with time and place;
+            # else the five steps with their days, as far as they tell.
+            listed = history or steps
+            if listed:
+                events, newest = listed, listed[0]
                 later = next(
                     (
                         (state, words)
                         for state, words in zip(map(step_status, told), told, strict=True)
                         if state in _SETTLING
                         and state is not newest.status
-                        # Nothing but its own end follows a parcel that arrived.
-                        and (newest.status not in _OVER or state in _OVER)
+                        # Nothing but its own end follows a parcel that arrived. Only
+                        # the last of the five steps may mean "arrived at the shop".
+                        and (
+                            newest.status not in _OVER
+                            or state in _OVER
+                            or (not history and state is Status.READY_FOR_PICKUP)
+                        )
                     ),
                     None,
                 )
@@ -305,7 +317,7 @@ class DpdDe(CarrierModule):
                     # The list was read before this happened; what the page says now leads.
                     since = _time(parcel.get("when")) or datetime.now(UTC)
                     newest = TrackingEvent(since, later[0], later[1])
-                    events = [newest, *history]
+                    events = [newest, *listed]
                 going = newest.status not in (Status.DELIVERED, Status.RETURNED)
                 van = _spot(parcel.get("van")) if going else None
                 place, scan = _left_at(events) if newest.status is Status.DELIVERED else (None, "")
@@ -327,7 +339,7 @@ class DpdDe(CarrierModule):
                 )
                 shown.append((number, parcel, result))
                 continue
-            if not told and not steps:
+            if not told:
                 if eta_from is None:
                     continue
                 # The live view alone, with no word on the state: only the window is news.
@@ -342,23 +354,8 @@ class DpdDe(CarrierModule):
                 continue
             status = next(
                 (s for s in map(step_status, told) if s is not Status.IN_TRANSIT),
-                steps[0].status if steps else Status.IN_TRANSIT,
+                Status.IN_TRANSIT,
             )
-            if steps:
-                # The page lists the way so far: that is the history, as far as it tells.
-                shown.append(
-                    (
-                        number,
-                        parcel,
-                        TrackingResult(
-                            status=steps[0].status,
-                            description=steps[0].description,
-                            events=steps,
-                            keep_window=True,
-                        ),
-                    )
-                )
-                continue
             van, home = _spot(parcel.get("van")), _spot(parcel.get("home"))
             going = status not in (Status.DELIVERED, Status.RETURNED)
             if going and status is Status.IN_TRANSIT and (van or stops is not None):

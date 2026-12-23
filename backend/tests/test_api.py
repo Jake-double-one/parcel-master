@@ -1443,3 +1443,77 @@ def test_the_dpd_script_looks_again_by_itself_only_where_the_user_wants_it(clien
     assert client.post("/api/companion/de.dpd", json=other).json()["follow"] == []
     # Once it arrived there is nothing left to look after.
     assert client.post("/api/companion/de.dpd", json=dpd_page()).json()["follow"] == []
+
+
+def test_settings_of_the_wrong_shape_are_turned_away_and_strangers_not_kept(client):
+    before = client.get("/api/settings").json()
+    for odd in (
+        {"polling": 5},
+        {"notifications": None},
+        {"notifications": {"events": "x"}},
+        {"notifications": {"quiet_hours": "ab"}},
+        {"polling": {"night": "x"}},
+        {"discovery": "x"},
+        {"language": {"a": 1}},
+    ):
+        refused = client.put("/api/settings", json=odd)
+        assert refused.status_code == 422, odd
+    assert client.get("/api/settings").json() == before
+
+    kept = client.put(
+        "/api/settings", json={"junk": {"a": 1}, "notifications": {"more_junk": "x" * 100}}
+    )
+    assert kept.status_code == 200
+    assert "junk" not in kept.json() and "more_junk" not in kept.json()["notifications"]
+
+
+def test_what_a_companion_script_sends_never_breaks_the_server(client):
+    odd = {
+        "de.hermes": [
+            {"shipments": [{"barcode": "H1000730000826301046", "parcelProgress": 5}]},
+            {
+                "shipments": [
+                    {
+                        "barcode": "H1000730000826301046",
+                        "parcelProgress": [
+                            {"timestamp": "0001-01-01T00:00:00", "historyText": "x" * 5000},
+                            {"timestamp": "2026-11-24T08:00:00Z", "historyText": "y"},
+                        ],
+                    }
+                ]
+            },
+        ],
+        "de.gls": [
+            {
+                "parcels": [
+                    {
+                        "number": "42031362133",
+                        "events": [
+                            {"text": "a", "time": "2026-11-24 09:27:28"},
+                            {"text": "b", "time": "2026-11-24T09:27:28+01:00"},
+                        ],
+                    }
+                ]
+            }
+        ],
+        "de.amazon": [
+            {"tracking": "DE6171994544", "bubble": 5, "headline": "Heute 15:75 - 17:99"},
+        ],
+        "de.dhl": [
+            {
+                "sendungen": [
+                    {
+                        "id": "00340434161094000011",
+                        "sendungsdetails": {"sendungsverlauf": {"events": 5}},
+                    }
+                ]
+            }
+        ],  # fmt: skip
+        "de.dpd": [{"parcels": [{"number": "10000000000001", "status": 5, "history": 7}]}],
+    }
+    for module, payloads in odd.items():
+        for payload in payloads:
+            answer = client.post(f"/api/companion/{module}", json={"payload": payload})
+            assert answer.status_code in (200, 422), (module, answer.status_code)
+    for card in client.get("/api/shipments").json():
+        assert all(len(p["description"]) <= 300 for p in card["parcels"])

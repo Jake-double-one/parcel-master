@@ -845,3 +845,49 @@ def test_a_parcel_left_somewhere_says_where_in_its_message(world):
     assert notifier.compose(notice, "de")["body"] == (
         "Zugestellt von Test Post, hinterlegt in: Briefkasten."
     )
+
+
+def test_a_shipment_taken_back_from_the_archive_stays_out_of_it(world):
+    store, _, _, shipment_id, parcel_id = world
+    long_ago = (datetime.now(UTC) - timedelta(days=9)).isoformat(timespec="seconds")
+    store.update_parcel(parcel_id, status="delivered", delivered_at=long_ago)
+    assert auto_archive(store) == 1
+    store.set_archived(shipment_id, False)
+    assert auto_archive(store) == 0  # the user wanted it back
+    assert store.get_shipment(shipment_id)["archived_at"] is None
+    # Once it has lain there as long as any delivered shipment, it goes again.
+    earlier = (datetime.now(UTC) - timedelta(days=4)).isoformat(timespec="seconds")
+    with store._lock, store._db:
+        store._db.execute("UPDATE shipments SET unarchived_at=?", (earlier,))
+    assert auto_archive(store) == 1
+
+
+def test_the_daily_budget_starts_anew_at_the_users_midnight():
+    store = Store(None)
+
+    def zone(name):
+        settings = store.get_settings()
+        settings["timezone"] = name
+        store.save_settings(settings)
+
+    # Two places that never share a calendar day.
+    zone("Pacific/Kiritimati")
+    store.count_usage("test")
+    assert store.usage_today("test") == 1
+    zone("Pacific/Pago_Pago")
+    assert store.usage_today("test") == 0
+    assert store._today() == datetime.now(ZoneInfo("Pacific/Pago_Pago")).date().isoformat()
+
+
+def test_a_push_service_gets_only_so_long_to_answer(world, monkeypatch):
+    import pywebpush
+
+    from parcelmaster.notify import PUSH_TIMEOUT
+
+    store, _, registry, _, _ = world
+    seen = []
+    monkeypatch.setattr(pywebpush, "webpush", lambda **given: seen.append(given))
+    store.add_push_subscription({"endpoint": "https://push.example/1", "keys": {}})
+    notifier = Notifier(store, registry, Translations({}), "mailto:test@example.org")
+    report = notifier._push(store.push_subscriptions(), {"title": "x", "body": "y"})
+    assert report["sent"] == 1 and seen[0]["timeout"] == PUSH_TIMEOUT

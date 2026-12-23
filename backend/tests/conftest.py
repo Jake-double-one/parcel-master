@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -34,6 +35,20 @@ def new_shipment(client, *numbers, **fields):
         **fields,
     }
     return client.post("/api/shipments", json=payload)
+
+
+@pytest.fixture(autouse=True)
+def no_way_out(monkeypatch):
+    """No test reaches a carrier: a request that is not answered by a stand-in fails at once."""
+
+    def refuse(self, request):
+        raise httpx.ConnectError("tests do not reach the network", request=request)
+
+    async def refuse_async(self, request):
+        refuse(self, request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", refuse_async)
 
 
 @pytest.fixture(autouse=True)

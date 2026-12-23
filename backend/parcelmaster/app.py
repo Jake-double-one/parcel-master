@@ -772,24 +772,34 @@ def create_app(config: Config) -> FastAPI:
         base = int(settings["polling"]["interval_minutes"])
         taken = 0
         known = {p["tracking_number"] for p in ctx.store.open_parcels()}
-        for line in module.describe_companion_news(payload, known):
+        try:
+            lines = module.describe_companion_news(payload, known)
+            news = module.take_from_companion(payload)[:30]
+            found = module.discover(payload)
+        except Exception as error:  # noqa: BLE001 - whatever a page sends must not be our fault
+            journal.warning(
+                "%s: what the companion script sent could not be read (%s)",
+                module.id,
+                type(error).__name__,
+            )
+            raise fail(422, "invalid_payload") from error
+        for line in lines:
             journal.debug("%s companion saw %s", module.id, line)
         # A parcel a shop could not name the carrier of, seen on this carrier's own
         # page: the question whose it is has answered itself.
-        shown = {number for number, _ in module.take_from_companion(payload)[:30]}
+        shown = {number for number, _ in news}
         for parcel in ctx.store.open_parcels():
             if module.id not in parcel["extra"].get("choose_carrier", "").split(","):
                 continue
             if module.normalize(parcel["tracking_number"]) in shown:
                 importer.settle_carrier(ctx.store, parcel, module)
                 journal.info("%s: its page shows %s, so it is theirs", module.id, parcel["id"])
-        found = module.discover(payload)
         wanted = frozenset(module.normalize(str(number)) for number in take or [])
         mode = discovery.mode_of(settings)
         await ctx.state.notifier.handle(discovery.take(ctx.store, module, found, mode, wanted))
         mine = ctx.store.open_parcels(suggested=True)
         keep_map = settings["carriers"].get(module.id, {}).get("live_map") != "off"
-        for number, result in module.take_from_companion(payload)[:30]:
+        for number, result in news:
             if not keep_map:
                 result.van = result.home = None  # the user wants no positions kept
             for parcel in mine:
@@ -1113,8 +1123,22 @@ def create_app(config: Config) -> FastAPI:
 
     @app.put("/api/settings")
     def put_settings(ctx: Context, incoming: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+        try:
+            merged = settings_from(ctx, incoming)
+        except (AttributeError, TypeError, KeyError) as error:
+            # Text where a group of settings belongs, and the like.
+            raise fail(422, "invalid_settings") from error
+        ctx.store.save_settings(merged)
+        return masked_settings(ctx)
+
+    def settings_from(ctx: Ctx, incoming: dict[str, Any]) -> dict[str, Any]:
+        """The settings as they stand, with what came in checked and laid over them."""
         current = ctx.store.get_settings()
-        merged = merge(current, {k: v for k, v in incoming.items() if k != "carriers"})
+        # Only what is a setting here is taken, and only in the shape it has.
+        given = {k: v for k, v in incoming.items() if k in current and k != "carriers"}
+        if any(isinstance(current[k], dict) != isinstance(v, dict) for k, v in given.items()):
+            raise fail(422, "invalid_settings")
+        merged = merge(current, given)
 
         merged["language"] = ctx.state.translations.resolve(str(merged.get("language", "en")))
         try:
@@ -1158,6 +1182,7 @@ def create_app(config: Config) -> FastAPI:
         notifications["quiet_hours"] = daily_window(
             notifications.get("quiet_hours") or {}, "invalid_quiet_hours"
         )
+        merged["notifications"] = {key: notifications[key] for key in current["notifications"]}
 
         carriers_in = incoming.get("carriers")
         if isinstance(carriers_in, dict):
@@ -1186,7 +1211,7 @@ def create_app(config: Config) -> FastAPI:
                 for field in module.settings_fields:
                     if field.key not in given:
                         continue
-                    value = str(given[field.key] or "").strip()
+                    value = str(given[field.key] or "").strip()[:500]
                     if field.type == "secret" and value == SECRET_MASK:
                         continue  # unchanged: the browser never saw the real value
                     if field.type == "choice" and value not in field.options:
@@ -1198,8 +1223,7 @@ def create_app(config: Config) -> FastAPI:
                         None if budget in (None, "") else bounded(budget, 1, 1_000_000, 1)
                     )
                 merged["carriers"][module.id] = own
-        ctx.store.save_settings(merged)
-        return masked_settings(ctx)
+        return merged
 
     # -- notifications ----------------------------------------------------
 

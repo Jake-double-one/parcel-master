@@ -7,9 +7,10 @@ import copy
 import json
 import sqlite3
 import threading
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .status import FINAL, Status
 
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS shipments (
     archived_at TEXT,
     deleted_at TEXT,
     suggested_at TEXT,
+    unarchived_at TEXT,
     notify INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -181,8 +183,8 @@ class Store:
         with self._lock, self._db:
             self._db.executescript(SCHEMA)
             columns = {row["name"] for row in self._db.execute("PRAGMA table_info(shipments)")}
-            for column in ("deleted_at", "suggested_at"):
-                if column not in columns:  # a database from before the trash
+            for column in ("deleted_at", "suggested_at", "unarchived_at"):
+                if column not in columns:  # a database from before the trash and the like
                     self._db.execute(f"ALTER TABLE shipments ADD COLUMN {column} TEXT")
             if "notify" not in columns:  # a database from before shipments could be silent
                 self._db.execute(
@@ -468,8 +470,13 @@ class Store:
     def set_archived(self, shipment_id: int, archived: bool) -> bool:
         with self._lock, self._db:
             cursor = self._db.execute(
-                "UPDATE shipments SET archived_at=?, updated_at=? WHERE id=?",
-                (now_iso() if archived else None, now_iso(), shipment_id),
+                "UPDATE shipments SET archived_at=?, unarchived_at=?, updated_at=? WHERE id=?",
+                (
+                    now_iso() if archived else None,
+                    None if archived else now_iso(),
+                    now_iso(),
+                    shipment_id,
+                ),
             )
         return cursor.rowcount > 0
 
@@ -568,25 +575,37 @@ class Store:
             return result
 
     def shipments_to_archive(self, delivered_before: str) -> list[int]:
-        """Open shipments whose parcels were all finished before the cut-off."""
+        """Open shipments whose parcels were all finished before the cut-off.
+
+        One the user took back out of the archive since then stays as long again.
+        """
         with self._lock:
             rows = self._db.execute(
                 "SELECT s.id FROM shipments s WHERE s.archived_at IS NULL "
                 "AND s.deleted_at IS NULL AND s.suggested_at IS NULL "
+                "AND (s.unarchived_at IS NULL OR s.unarchived_at <= ?) "
                 "AND EXISTS (SELECT 1 FROM parcels p WHERE p.shipment_id = s.id) "
                 "AND NOT EXISTS (SELECT 1 FROM parcels p WHERE p.shipment_id = s.id AND "
                 "(p.status NOT IN (?, ?) OR p.delivered_at IS NULL OR p.delivered_at > ?))",
-                (Status.DELIVERED, Status.RETURNED, delivered_before),
+                (delivered_before, Status.DELIVERED, Status.RETURNED, delivered_before),
             ).fetchall()
         return [row["id"] for row in rows]
 
     # -- per-module daily budget -----------------------------------------
 
+    def _today(self) -> str:
+        """The day as the user's clock shows it: budgets start anew at their midnight."""
+        try:
+            zone = ZoneInfo(str(self.get_settings().get("timezone") or "UTC"))
+        except (ZoneInfoNotFoundError, ValueError):
+            zone = ZoneInfo("UTC")
+        return datetime.now(zone).date().isoformat()
+
     def usage_today(self, carrier: str) -> int:
         with self._lock:
             row = self._db.execute(
                 "SELECT count FROM usage WHERE carrier=? AND day=?",
-                (carrier, date.today().isoformat()),
+                (carrier, self._today()),
             ).fetchone()
         return int(row["count"]) if row else 0
 
@@ -595,7 +614,7 @@ class Store:
             self._db.execute(
                 "INSERT INTO usage(carrier, day, count) VALUES(?, ?, 1) "
                 "ON CONFLICT(carrier, day) DO UPDATE SET count = count + 1",
-                (carrier, date.today().isoformat()),
+                (carrier, self._today()),
             )
             self._db.execute("DELETE FROM usage WHERE day < date('now', '-30 day')")
 

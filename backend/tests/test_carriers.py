@@ -440,6 +440,23 @@ def test_hermes_history_is_sorted_and_carries_the_window():
             Status.OUT_FOR_DELIVERY,
         ),
         ({"parcelProgress": [hermes_step("Die Sendung wurde zugestellt.")]}, Status.DELIVERED),
+        ({"parcelProgress": [hermes_step("", code="DELIVERED")]}, Status.DELIVERED),
+        # Codes and sentences that only contain the word are no delivery.
+        ({"parcelProgress": [hermes_step("", code="NOT_DELIVERED")]}, Status.PROBLEM),
+        (
+            {"parcelProgress": [hermes_step("", code="DELIVERED_TO_PARCELSHOP")]},
+            Status.READY_FOR_PICKUP,
+        ),
+        (
+            {"parcelProgress": [hermes_step("The shipment will be delivered tomorrow.")]},
+            Status.IN_TRANSIT,
+        ),
+        (
+            {"parcelProgress": [hermes_step("Die Sendung wurde an Hermes übergeben.")]},
+            Status.IN_TRANSIT,
+        ),
+        # What is no list of steps is no history: nothing has happened yet.
+        ({"parcelProgress": 5}, Status.REGISTERED),
     ],
 )
 def test_hermes_status(changes, expected):
@@ -742,6 +759,16 @@ def test_dpd_recognises_its_numbers_and_links():
         ("Paket wurde hinterlegt in: Briefkasten", Status.DELIVERED),
         ("Erfolgreich zugestellt.", Status.DELIVERED),
         ("Paket an DPD übergeben", Status.IN_TRANSIT),
+        # Handed over to DPD, or fetched at the sender: the start of the way, not its end.
+        ("Das Paket wurde an DPD übergeben.", Status.IN_TRANSIT),
+        ("Das Paket wurde beim Versender abgeholt.", Status.IN_TRANSIT),
+        ("Paket abgeholt", Status.IN_TRANSIT),
+        ("Your parcel has been collected by our driver.", Status.IN_TRANSIT),
+        ("Das Paket wurde vom Empfänger im Paketshop abgeholt.", Status.DELIVERED),
+        (
+            "Das Paket ist im Pickup Paketshop angekommen und kann abgeholt werden.",
+            Status.READY_FOR_PICKUP,
+        ),
         ("Out for delivery.", Status.OUT_FOR_DELIVERY),
         ("The parcel has been delivered.", Status.DELIVERED),
         ("The parcel could not be delivered.", Status.PROBLEM),
@@ -971,3 +998,45 @@ def test_dpd_history_of_a_parcel_left_behind_after_nobody_was_met():
     # Without the list: the label says it arrived, the old message says nobody was met.
     [(_, result)] = DPD.take_from_companion({"parcels": [{**page, "status": "Paket zugestellt"}]})
     assert result.status is Status.DELIVERED and result.description == "Paket zugestellt"
+
+
+def test_dpd_steps_do_not_hide_what_else_the_page_tells():
+    from datetime import datetime, timedelta
+
+    start = datetime.now().replace(hour=13, minute=54, second=0, microsecond=0)
+    day = f"{start.day}.{start.month}."
+    steps = [
+        {"step": "Start", "text": "Paketinfo an DPD übergeben", "day": day},
+        {"step": "CarLoad", "text": "Paket in Zustellung", "day": day},
+    ]
+    window = {k: (start + timedelta(hours=h)).isoformat(timespec="minutes")
+              for k, h in (("from", 0), ("to", 1))}  # fmt: skip
+    page = {"number": "10000000000001", "status": "In Zustellung", "steps": steps}
+    live = {**page, "window": window, "stops": 7, "van": [50.1, 8.1], "home": [50.2, 8.2]}
+    [(_, result)] = DPD.take_from_companion({"parcels": [live]})
+    assert result.status is Status.OUT_FOR_DELIVERY and len(result.events) == 2
+    assert result.eta_from == start and result.stops_left == 7 and result.van == (50.1, 8.1)
+
+    missed = "Schade, ich habe Sie verpasst! Ich komme noch mal."
+    [(_, result)] = DPD.take_from_companion({"parcels": [{**page, "message": missed}]})
+    assert result.status is Status.PROBLEM and len(result.events) == 3
+
+    # The last of the five steps is also reached when the parcel waits at a shop.
+    at_shop = "Bei Pickup Paketshop abgegeben, vom Empfänger noch nicht abgeholt."
+    arrived = [*steps, {"step": "Delivered", "text": "Paket zugestellt", "day": day}]
+    [(_, result)] = DPD.take_from_companion(
+        {"parcels": [{**page, "status": at_shop, "steps": arrived}]}
+    )
+    assert result.status is Status.READY_FOR_PICKUP
+
+
+def test_amazon_takes_today_from_germany_and_reads_only_real_hours():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from parcelmaster.carriers.de import amazon
+
+    assert amazon.today() == datetime.now(ZoneInfo("Europe/Berlin")).date()
+    assert amazon.hours_in_headline("Heute 15:45 - 17:45") == ((15, 45), (17, 45))
+    assert amazon.hours_in_headline("Heute 15:75 - 17:99") is None
+    assert amazon.stops_on_map(5) is None and amazon.stops_on_map("3 Stopps entfernt") == 3

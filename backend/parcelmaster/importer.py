@@ -686,6 +686,8 @@ async def connect(
         except Exception as error:  # a broken module must not take the request down
             log.exception("importer %s failed", module.id)
             return CarrierError("module_error", describe(error))
+        # The sign-in took its time: take the settings as they are now, not as they were.
+        settings = store.get_settings()
         settings["carriers"][module.id] = credentials
         store.save_settings(settings)
         apply(store, registry, module, found)

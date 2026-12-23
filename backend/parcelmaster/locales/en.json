@@ -337,7 +337,8 @@
     "invalid_reference": "That does not look like an order number.",
     "invalid_night_hours": "Enter the night rest as hh:mm.",
     "carrier_off": "This carrier is switched off.",
-    "invalid_carrier": "This carrier cannot be chosen here."
+    "invalid_carrier": "This carrier cannot be chosen here.",
+    "invalid_settings": "These settings have the wrong shape."
   },
   "carrier_error": {
     "not_configured": "No key set up for this carrier.",

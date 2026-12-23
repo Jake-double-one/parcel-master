@@ -282,7 +282,10 @@ def parse_web_response(payload: Any) -> TrackingResult:
     delivered = bool(details.get("istZugestellt"))
     returning = bool(details.get("ruecksendung"))
 
-    raw_events = [event for event in history.get("events") or [] if isinstance(event, dict)]
+    listed = history.get("events")
+    raw_events = [
+        e for e in (listed if isinstance(listed, list) else [])[:200] if isinstance(e, dict)
+    ]
     events = []
     for index, event in enumerate(raw_events):
         text = str(event.get("status") or "").strip()

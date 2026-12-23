@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DPD
 // @namespace    parcel-master
-// @version      8
+// @version      9
 // @description  Passes what DPD's parcel page shows you on to your Parcel Master and adds a button that takes the parcel.
 // @match        https://my.dpd.de/*
 // @grant        GM_xmlhttpRequest
@@ -118,11 +118,15 @@
         const time = /(\d{1,2}):(\d{2})/.exec(text(part(scans + "Time_" + index)));
         const words = text(part(scans + "Status_" + index));
         if (!date || !time || !words) break;
+        // "More info" tells why a delivery failed. Below other scans it may name
+        // who signed for the parcel, so it is read for a failed one only.
+        const failed = /nicht|konnte|verweiger|not |unable|refus/i.test(words);
+        const more = failed ? text(part("modScanHistory_repScanHistory_labMoreInfoDescription_" + index)) : "";
         history.push({
           when: date[3] + "-" + pad(date[2]) + "-" + pad(date[1]) + "T" + pad(time[1]) + ":" + time[2],
           text: words,
           place: text(part(scans + "Location_" + index)),
-          more: text(part("modScanHistory_repScanHistory_labMoreInfoDescription_" + index)).slice(0, 300),
+          more: more.slice(0, 300),
         });
       }
     }

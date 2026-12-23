@@ -96,6 +96,11 @@ _RULES: tuple[tuple[re.Pattern[str], Status], ...] = (
 )
 
 
+def today() -> date:
+    """The day in Germany: Amazon's "today" and "tomorrow" are meant there, not on the server."""
+    return datetime.now(ZoneInfo("Europe/Berlin")).date()
+
+
 def _prepare_browser() -> None:
     """Make the library's browser start reliably inside a container.
 
@@ -529,7 +534,7 @@ def stops_on_map(bubble: str | None) -> int | None:
     Known wordings: "Du bist der nächste Halt" / "You're the next stop", and a
     number of stops in between ("3 Stopps entfernt", "3 stops away").
     """
-    words = " ".join((bubble or "").lower().split())
+    words = " ".join(bubble.lower().split()) if isinstance(bubble, str) else ""
     if not words:
         return None
     if re.search(r"n\S{1,2}chste[rn]? (halt|stopp)|next stop", words):
@@ -550,7 +555,7 @@ def hours_in_headline(headline: str | None) -> tuple[tuple[int, int], tuple[int,
         (int(match.group(1)), int(match.group(2))),
         (int(match.group(3)), int(match.group(4))),
     )
-    return (start, end) if start[0] < 24 and end[0] < 24 else None
+    return (start, end) if max(start[0], end[0]) < 24 and max(start[1], end[1]) < 60 else None
 
 
 def shared_shipment(page: Any, link: str, today: date) -> ImportedShipment | None:
@@ -682,7 +687,7 @@ def _read_tracking(client: Any, session: Any, order_number: str, shipment: Any) 
         )
         return None
     carrier, number = tracking_facts(found)
-    lines = len(parse_events(getattr(found, "parsed", None), date.today()) or [])
+    lines = len(parse_events(getattr(found, "parsed", None), today()) or [])
     log.info(
         "amazon %s: tracking link %s, shipment id %s -> carrier %r, number %r, %d history lines",
         order_number,
@@ -945,7 +950,7 @@ class AmazonDe(ImporterModule):
                     log.warning("amazon shared link: led away to %s", landed.hostname)
                     continue
                 page = got.parsed
-                read = shared_shipment(page, link, date.today())
+                read = shared_shipment(page, link, today())
                 if read is None:
                     log.warning("amazon shared link: nothing readable; %s", _page_clues(page))
                 else:
@@ -986,7 +991,7 @@ class AmazonDe(ImporterModule):
             if type(error).__module__.startswith("playwright"):
                 raise CarrierError("browser_failed", _first_line(error)) from error
             raise
-        return to_shipments(orders, tracking, date.today(), keep_empty) + shared_found
+        return to_shipments(orders, tracking, today(), keep_empty) + shared_found
 
 
 MODULE = AmazonDe()
