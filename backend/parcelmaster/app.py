@@ -122,6 +122,18 @@ def fail(status: int, code: str, **extra: Any) -> HTTPException:
 
 journal = logging.getLogger(__name__)
 
+
+class Frontend(StaticFiles):
+    """The built app. Its page and its service worker are asked for anew each time,
+    so an update is seen at once; the files they name carry a hash and may be kept."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        if response.headers.get("content-type", "").startswith("text/html") or path == "sw.js":
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 #: Sec-Fetch-Site values of requests the app's own pages make.
 OWN_FETCH = frozenset({"same-origin", "none"})
 
@@ -1394,6 +1406,6 @@ def create_app(config: Config) -> FastAPI:
             return False
 
     if config.static_dir and config.static_dir.is_dir():
-        app.mount("/", StaticFiles(directory=config.static_dir, html=True), name="frontend")
+        app.mount("/", Frontend(directory=config.static_dir, html=True), name="frontend")
 
     return app

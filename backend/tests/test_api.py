@@ -1517,3 +1517,16 @@ def test_what_a_companion_script_sends_never_breaks_the_server(client):
             assert answer.status_code in (200, 422), (module, answer.status_code)
     for card in client.get("/api/shipments").json():
         assert all(len(p["description"]) <= 300 for p in card["parcels"])
+
+
+def test_the_page_and_its_worker_are_asked_for_anew_each_time(tmp_path):
+    site = tmp_path / "site"
+    (site / "assets").mkdir(parents=True)
+    (site / "index.html").write_text("<!doctype html><title>x</title>")
+    (site / "sw.js").write_text("// worker")
+    (site / "assets" / "index-abc.js").write_text("// app")
+    with TestClient(create_app(make_config(tmp_path / "data", static_dir=site))) as client:
+        assert client.get("/").headers["cache-control"] == "no-cache"
+        assert client.get("/sw.js").headers["cache-control"] == "no-cache"
+        # Files with a hash in their name never change and may be kept.
+        assert "cache-control" not in client.get("/assets/index-abc.js").headers

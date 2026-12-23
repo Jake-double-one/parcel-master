@@ -13,6 +13,8 @@
 
   const REFRESH_MS = 30_000;
   const PENDING_REFRESH_MS = 4_000;
+  // How soon the start is tried again while the server does not answer.
+  const RETRY_MS = 5_000;
 
   let meta = $state<Meta | null>(null);
   let shipments = $state<Shipment[]>([]);
@@ -90,8 +92,11 @@
   }
 
   // A parcel that was just added has no answer from its carrier yet.
+  // A suggestion is not asked about until it is taken, so it is not waited for.
   const pending = $derived(
-    shipments.some((s) => s.parcels.some((p) => !p.last_checked_at && !p.last_error)),
+    shipments.some(
+      (s) => !s.suggested && s.parcels.some((p) => !p.last_checked_at && !p.last_error),
+    ),
   );
 
   function notify(text: string, action?: { label: string; run: () => void }) {
@@ -109,9 +114,16 @@
     notify(tOr(`error.${failure.code}`, t("error.generic")));
   }
 
+  // Counts the loads, so that an answer that comes late, for a view left
+  // meanwhile, is not put over what a newer one brought.
+  let loads = 0;
+
   async function load() {
+    const mine = ++loads;
     try {
-      [shipments, carriers] = await Promise.all([api.shipments(view), api.carriers()]);
+      const [listed, known] = await Promise.all([api.shipments(view), api.carriers()]);
+      if (mine !== loads) return;
+      [shipments, carriers] = [listed, known];
       loaded = true;
       // Shipments that left the overview on their own are mentioned once.
       const { auto_archived } = await api.takeNotices();
@@ -133,12 +145,18 @@
     pollTimer = setTimeout(
       async () => {
         now = new Date();
-        if (meta && !meta.login_required && document.visibilityState === "visible") await load();
+        if (!meta) {
+          await boot(); // the server was not there at the start: try again
+          return;
+        }
+        if (!meta.login_required && document.visibilityState === "visible") await load();
         schedulePoll();
       },
-      pending ? PENDING_REFRESH_MS : REFRESH_MS,
+      !meta ? RETRY_MS : pending ? PENDING_REFRESH_MS : REFRESH_MS,
     );
   }
+
+  let unreachable = false;
 
   async function boot() {
     loaded = false;
@@ -147,9 +165,14 @@
       const codes = meta.languages.map((language) => language.code);
       await i18n.load(meta.language ?? browserLanguage(codes));
       if (!meta.login_required) await load();
+      unreachable = false;
     } catch (caught) {
-      // The language files could not be fetched either; say it in plain English.
-      notify(caught instanceof ApiError && caught.code === "offline" ? "No connection to the server." : "Something went wrong.");
+      // The language files could not be fetched either; say it in plain English,
+      // and once: the start is tried again every few seconds.
+      if (!unreachable) {
+        notify(caught instanceof ApiError && caught.code === "offline" ? "No connection to the server." : "Something went wrong.");
+      }
+      unreachable = true;
     }
     schedulePoll();
   }
@@ -297,10 +320,10 @@
       }
     });
     const onVisible = () => {
-      if (document.visibilityState === "visible" && meta && !meta.login_required) {
-        now = new Date();
-        load();
-      }
+      if (document.visibilityState !== "visible") return;
+      now = new Date();
+      if (!meta) boot();
+      else if (!meta.login_required) load();
     };
     document.addEventListener("visibilitychange", onVisible);
     const onScroll = () => (scrolled = window.scrollY > 400);

@@ -11,9 +11,8 @@
   let {
     parcel,
     now,
-    showStatus = true,
     origin = "",
-  }: { parcel: Parcel; now: Date; showStatus?: boolean; origin?: string } = $props();
+  }: { parcel: Parcel; now: Date; origin?: string } = $props();
 
   let copied = $state(false);
   // One panel at a time, so opening one never pushes the other button around.
@@ -86,9 +85,7 @@
         {copied ? t("shipment.copied") : parcel.tracking_number}
       </button>
     </div>
-    {#if showStatus}
-      <div class="tags"><StatusTag status={parcel.status} /></div>
-    {/if}
+    <div class="tags"><StatusTag status={parcel.status} /></div>
   </div>
 
   <Rail status={parcel.status} />

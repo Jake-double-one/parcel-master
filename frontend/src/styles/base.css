@@ -283,11 +283,6 @@ textarea::placeholder {
   border-left-color: var(--alert);
 }
 
-.hint b {
-  color: var(--ink);
-  font-weight: 600;
-}
-
 /* Key figures: hairlines come from the gap, not from borders. */
 .stats {
   display: grid;
@@ -320,10 +315,6 @@ textarea::placeholder {
   font-variant-numeric: tabular-nums;
   font-size: 1.32rem;
   font-weight: 500;
-}
-
-.stat dd.alert {
-  color: var(--alert);
 }
 
 /* Collapsible part of a card */

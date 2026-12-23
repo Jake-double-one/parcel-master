@@ -42,6 +42,7 @@
     "problem",
     "stale",
     "pickup_reminder",
+    "discovered",
     "step",
     "any_change",
   ];
@@ -820,7 +821,7 @@
 
       <div class="field">
         <span class="eyebrow">{t("settings.events")}</span>
-        <div class="row">
+        <div class="row events">
           {#each EVENTS as event}
             <button
               type="button"
@@ -1242,6 +1243,24 @@
   .hours {
     flex-wrap: nowrap;
     margin-top: 8px;
+  }
+
+  /* Both times share the row, however narrow the phone and wide the clock. */
+  .hours .time {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .hours .time input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* A long sentence breaks inside its chip instead of running off the screen. */
+  .events :global(.chip) {
+    white-space: normal;
+    text-align: left;
+    border-radius: 20px;
   }
 
   .last {

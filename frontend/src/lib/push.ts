@@ -38,7 +38,9 @@ async function worker(): Promise<ServiceWorkerRegistration> {
 
 export async function enablePush(): Promise<PushState> {
   if (!supported()) return "unsupported";
-  if ((await Notification.requestPermission()) !== "granted") return "blocked";
+  const answer = await Notification.requestPermission();
+  // Closing the question without an answer blocks nothing: it can be asked again.
+  if (answer !== "granted") return answer === "denied" ? "blocked" : "off";
   const registration = await worker();
   const { public_key } = await api.pushKey();
   const key = keyBytes(public_key);

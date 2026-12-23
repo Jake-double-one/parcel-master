@@ -1,6 +1,7 @@
 /* Service worker: makes the app installable, keeps its shell available
    offline and shows push messages. Data always comes fresh from the server. */
-const CACHE = "parcelmaster-shell-v1";
+// A new name empties the old cache, which could hold an error page for good.
+const CACHE = "parcelmaster-shell-v2";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(["/"])));
@@ -23,15 +24,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (request.mode === "navigate") {
-    // Network first, so a new version shows up at once; the cache is for offline.
+    // Network first and past the browser's own cache, so a new version shows up
+    // at once; the cache is for offline. Only the app's page itself is kept, and
+    // only a good answer: never an error or the page of a sign-in in front of it.
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: "no-cache" })
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put("/", copy));
+          if (response.ok && !response.redirected && url.pathname === "/") {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put("/", copy));
+          }
           return response;
         })
-        .catch(() => caches.match("/")),
+        .catch(() => caches.match("/").then((hit) => hit ?? Response.error())),
     );
     return;
   }
@@ -42,8 +47,11 @@ self.addEventListener("fetch", (event) => {
         (hit) =>
           hit ??
           fetch(request).then((response) => {
-            const copy = response.clone();
-            caches.open(CACHE).then((cache) => cache.put(request, copy));
+            if (response.ok) {
+              // An error under this name would otherwise be served for good.
+              const copy = response.clone();
+              caches.open(CACHE).then((cache) => cache.put(request, copy));
+            }
             return response;
           }),
       ),
@@ -65,6 +73,8 @@ self.addEventListener("push", (event) => {
       // Android shows the badge as a mask: only its shape counts, so it is white on clear.
       badge: "/badge-96.png",
       tag: message.shipment_id ? `shipment-${message.shipment_id}` : undefined,
+      // News of the same shipment takes the place of the last one, and is heard.
+      renotify: Boolean(message.shipment_id),
     }),
   );
 });

@@ -30,10 +30,15 @@
         video: { facingMode: { ideal: "environment" } },
         audio: false,
       });
+      if (stopped) {
+        release(); // closed while the camera was still starting
+        return;
+      }
       video.srcObject = stream;
       await video.play();
       detector = await createDetector();
     } catch (caught) {
+      stream?.getTracks().forEach((track) => track.stop()); // nothing will read it
       const name = caught instanceof DOMException ? caught.name : "";
       problem =
         name === "NotAllowedError" || name === "SecurityError"
