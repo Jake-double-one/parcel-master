@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: Amazon live tracking
 // @namespace    parcel-master
-// @version      2
+// @version      3
 // @description  Passes on to your Parcel Master what Amazon's tracking page shows you: the delivery window and how many stops are left.
 // @match        https://www.amazon.de/*progress-tracker/package*
 // @match        https://www.amazon.de/*ship-track*
@@ -16,6 +16,11 @@
   "use strict";
   const SERVER = "__SERVER__";
   let last = "";
+
+  // What could not be handed over is offered again half a minute later.
+  function again() {
+    setTimeout(() => (last = ""), 30000);
+  }
 
   function text(selector) {
     const element = document.querySelector(selector);
@@ -46,7 +51,14 @@
       url: SERVER + "/api/companion/de.amazon",
       headers: { "Content-Type": "application/json" },
       data: body,
-      onerror: () => console.warn("Parcel Master: could not reach " + SERVER),
+      onload: (response) => {
+        // Not our server's answer, such as a login page in front of it.
+        if (!/^\s*\{/.test(response.responseText || "")) again();
+      },
+      onerror: () => {
+        console.warn("Parcel Master: could not reach " + SERVER);
+        again();
+      },
     });
   }
 

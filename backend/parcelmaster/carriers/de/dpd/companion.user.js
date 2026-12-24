@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DPD
 // @namespace    parcel-master
-// @version      9
+// @version      10
 // @description  Passes what DPD's parcel page shows you on to your Parcel Master and adds a button that takes the parcel.
 // @match        https://my.dpd.de/*
 // @grant        GM_xmlhttpRequest
@@ -38,6 +38,9 @@
   let root = document; // where the parts are read from: the page, or a copy just loaded
   let follow = false; // the server's word that this parcel is to be looked after
   let fresh = null; // the parcel as its page showed it when loaded last
+  let freshAt = 0; // when that was
+  let screen = ""; // what the page itself showed last
+  let screenAt = 0; // since when it shows that
   let loadedAt = 0;
   let loading = false;
   let halted = false; // DPD wanted something from a person: no more loading
@@ -70,19 +73,21 @@
     const found = /(\d{1,2}):(\d{2})\s*(?:Uhr\s*)?(?:[-–]|und|and|bis|to)\s*(\d{1,2}):(\d{2})/i.exec(words);
     if (!found) return null;
     const day = new Date();
-    const dated = /(\d{1,2})\.(\d{1,2})\./.exec(words);
-    if (/(^|[^a-zäöü])(heute|today)(?![a-zäöü])/i.test(words)) {
-      // today, as the day stands
-    } else if (dated) {
-      day.setMonth(Number(dated[2]) - 1, Number(dated[1]));
+    // The day named last before the hours is theirs: "heute verpasst, komme
+    // morgen zwischen 10:00 und 12:00" means tomorrow. "Guten Morgen" names none.
+    const named = /(?<![a-zäöü])(heute|today)(?![a-zäöü])|(?<![a-zäöü])(?<!guten\s)(morgen|tomorrow)(?![a-zäöü])|(\d{1,2})\.(\d{1,2})\./gi;
+    let on = null;
+    for (const hit of words.slice(0, found.index).matchAll(named)) on = hit;
+    if (!on) for (const hit of words.matchAll(named)) on = on || hit;
+    if (!on) return null; // a day the script cannot name
+    if (on[2]) {
+      day.setDate(day.getDate() + 1);
+    } else if (on[3]) {
+      day.setMonth(Number(on[4]) - 1, Number(on[3]));
       if (day.getTime() < Date.now() - 60 * 86400000) day.setFullYear(day.getFullYear() + 1);
-    } else if (/(^|[^a-zäöü])(?<!guten\s)(morgen|tomorrow)(?![a-zäöü])/i.test(words)) {
-      day.setDate(day.getDate() + 1); // "morgen", not the greeting
-    } else {
-      return null; // a day the script cannot name
     }
-    const on = day.getFullYear() + "-" + pad(day.getMonth() + 1) + "-" + pad(day.getDate()) + "T";
-    return { from: on + pad(found[1]) + ":" + found[2], to: on + pad(found[3]) + ":" + found[4] };
+    const date = day.getFullYear() + "-" + pad(day.getMonth() + 1) + "-" + pad(day.getDate()) + "T";
+    return { from: date + pad(found[1]) + ":" + found[2], to: date + pad(found[3]) + ":" + found[4] };
   }
 
   // The driver's message names the closest window, then the live view, then
@@ -198,6 +203,11 @@
     return found;
   }
 
+  // What could not be handed over is offered again half a minute later.
+  function again() {
+    setTimeout(() => (last = ""), 30000);
+  }
+
   function send(take) {
     if (!parcel) return;
     const number = parcel.number;
@@ -218,9 +228,13 @@
           paint();
         } catch (error) {
           // Not our server's answer, such as a login page in front of it.
+          again();
         }
       },
-      onerror: () => console.warn("Parcel Master: could not reach " + SERVER),
+      onerror: () => {
+        console.warn("Parcel Master: could not reach " + SERVER);
+        again();
+      },
     });
   }
 
@@ -262,8 +276,11 @@
   // than a view that does not renew itself. Stops come from the live view only,
   // and the van from there while it is on screen.
   function merged(shown) {
-    if (!fresh || fresh.number !== shown.number || Date.now() - loadedAt > 20 * 60000) return shown;
-    const live = shown.stops !== null && shown.van;
+    if (!fresh || fresh.number !== shown.number || Date.now() - freshAt > 20 * 60000) return shown;
+    // The screen changed after the copy was loaded: then the screen is the newer word.
+    if (screenAt > freshAt) return shown;
+    // The live view keeps the van up to date by itself, with or without a count of stops.
+    const live = !!document.getElementById(PREFIX + LIVE + "panLiveTracking") && shown.van;
     return Object.assign({}, shown, {
       status: fresh.status || shown.status,
       stage: fresh.stage === null ? shown.stage : fresh.stage,
@@ -302,7 +319,10 @@
         root = new DOMParser().parseFromString(page, "text/html");
         try {
           const got = read();
-          if (got && got.number === shown.number) fresh = got;
+          if (got && got.number === shown.number) {
+            fresh = got;
+            freshAt = Date.now();
+          }
         } finally {
           root = document;
         }
@@ -319,6 +339,21 @@
 
   function look() {
     const shown = read();
+    if (shown) {
+      if (parcel && shown.number !== parcel.number) {
+        // Another parcel is on the page: what was allowed and loaded for the last one is not its.
+        follow = false;
+        fresh = null;
+        screen = "";
+      }
+      // Only the page's word on the state counts here: the van and the stops move
+      // all the time, and the window of the live view is the wider of the two.
+      const now = JSON.stringify([shown.status, shown.note, shown.message, shown.when, shown.steps]);
+      if (now !== screen) {
+        screen = now;
+        screenAt = Date.now();
+      }
+    }
     const found = shown ? merged(shown) : null;
     if (shown) loadAgain(shown);
     if (found) {

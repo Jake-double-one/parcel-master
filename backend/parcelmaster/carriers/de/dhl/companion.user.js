@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DHL live tracking
 // @namespace    parcel-master
-// @version      11
+// @version      12
 // @description  Passes on to your Parcel Master what DHL shows you: the live delivery window, the stops left and the parcels in your account.
 // @match        https://www.dhl.de/*/verfolgen.html*
 // @match        https://www.dhl.de/*/kundenkonto/*
@@ -35,6 +35,11 @@
   const state = new Map(); // number -> "tracked" | "suggested" | "unknown"
   const settled = new Set(); // arrived or gone back: nothing left to take
 
+  // What could not be handed over is offered again half a minute later.
+  function again() {
+    setTimeout(() => (last = ""), 30000);
+  }
+
   function send(body, done) {
     GM_xmlhttpRequest({
       method: "POST",
@@ -53,9 +58,13 @@
           paint();
         } catch (error) {
           // Not our server's answer, such as a login page in front of it.
+          again();
         }
       },
-      onerror: () => console.warn("Parcel Master: could not reach " + SERVER),
+      onerror: () => {
+        console.warn("Parcel Master: could not reach " + SERVER);
+        again();
+      },
     });
   }
 

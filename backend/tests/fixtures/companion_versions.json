@@ -1,22 +1,22 @@
 {
   "de.amazon": {
-    "sha256": "9b0e7d27439de001a91f2a46da787c760e01ec4b260d41b89ac8e1874e445a1b",
-    "version": 2
+    "sha256": "e5ae86c05546c866fdce191f18305c64516999128f8b996aa24c4881901da9a5",
+    "version": 3
   },
   "de.dhl": {
-    "sha256": "75756da76ec0b00f9c17a53264651100df3c3ffae61b34934cd333d624352f91",
-    "version": 11
+    "sha256": "26c9d12a47ad90e7978e6bf6cbb03971330a556d4d430a6dd8e15dbe5b826122",
+    "version": 12
   },
   "de.dpd": {
-    "sha256": "e7f7c4eb8281e52816056f0d5e19e87073d0c2f4f5683395c2f8ffa2804e6e97",
-    "version": 9
+    "sha256": "04382d8342ef8cd738e71dfc7deb94a7c7d8394ea5b6ca44144c5998061ede3d",
+    "version": 10
   },
   "de.gls": {
-    "sha256": "491f504c676f2d2d9d815a1eedb327a94600227cb622249775e877c0e5cd7275",
-    "version": 6
+    "sha256": "41da341660af34204e5b68c97599f38f2a92d415010df9145ed4affb43cbba1c",
+    "version": 7
   },
   "de.hermes": {
-    "sha256": "40345701d44f6478ff58ab144ef2719dad59dd1a5a51fb042cf57352b8421757",
-    "version": 2
+    "sha256": "507884197e1dce56ff42e0d9b34651a307c7bff1637176f38bd65a088590cb7b",
+    "version": 3
   }
 }
