@@ -857,7 +857,10 @@ def create_app(config: Config) -> FastAPI:
         matches: list[dict[str, str]] = []
         usable = [module for module in ctx.modules() if ctx.on(module)]
         for candidate in re.findall(r"https?://\S+", text):
-            if not urlparse(candidate).hostname:
+            try:
+                if not urlparse(candidate).hostname:
+                    continue
+            except ValueError:  # "https://[::1": brackets that hold no address
                 continue
             for module in usable:
                 number = module.extract_from_url(candidate)

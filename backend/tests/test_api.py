@@ -1530,3 +1530,9 @@ def test_the_page_and_its_worker_are_asked_for_anew_each_time(tmp_path):
         assert client.get("/sw.js").headers["cache-control"] == "no-cache"
         # Files with a hash in their name never change and may be kept.
         assert "cache-control" not in client.get("/assets/index-abc.js").headers
+
+
+def test_text_that_only_looks_like_a_link_is_not_a_fault_of_the_server(client):
+    for text in ("https://[::1", "http://[invalid/x 00340434161094000011", "https://"):
+        answer = client.post("/api/detect", json={"text": text})
+        assert answer.status_code == 200, text

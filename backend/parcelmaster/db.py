@@ -480,6 +480,13 @@ class Store:
             )
         return cursor.rowcount > 0
 
+    def hold_back(self, shipment_id: int) -> None:
+        """Keep a shipment the user just asked for out of the automatic archive for now."""
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE shipments SET unarchived_at=? WHERE id=?", (now_iso(), shipment_id)
+            )
+
     def set_deleted(self, shipment_id: int, deleted: bool) -> bool:
         """Into the bin or back out of it."""
         with self._lock, self._db:

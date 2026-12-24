@@ -15,6 +15,7 @@ from parcelmaster.carriers.base import (
     ImportedParcel,
     ImportedShipment,
     ImporterModule,
+    TrackingEvent,
     TrackingResult,
 )
 from parcelmaster.carriers.de.amazon import (
@@ -1523,3 +1524,228 @@ def test_a_parcel_card_removed_for_good_does_not_return_as_a_stand_in(world):
     # Its page could not be read this once: it comes back under the order, without a number.
     sync(world, order())
     assert store.list_shipments(False) == []
+
+
+def asked_one_by_one(shop, monkeypatch, answers):
+    """Let the shop be asked for single orders: ``answers`` maps a reference to what it tells."""
+    asked = []
+
+    def fetch(request, reference):
+        asked.append(reference)
+        answer = answers.get(reference)
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is None:
+            raise CarrierError("not_found")
+        return answer
+
+    monkeypatch.setattr(shop, "fetch", fetch, raising=False)
+    return asked
+
+
+def a_day_later(store):
+    parcel = only_parcel(store)
+    long_ago = (datetime.now(UTC) - timedelta(hours=25)).isoformat(timespec="seconds")
+    store.set_parcel_extra(parcel["id"], {**parcel["extra"], "missing_since": long_ago})
+
+
+def test_an_order_too_old_for_the_listing_is_asked_for_by_itself_and_goes_on(world, monkeypatch):
+    store, _, shop, _ = world
+    sync(world, order())
+    answers = {"302-1": order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery")}
+    asked = asked_one_by_one(shop, monkeypatch, answers)
+    # The listing no longer holds it; asked for by its number, the shop still tells of it.
+    notices = sync(world)
+    assert asked == ["302-1"] and news(notices) == ["out_for_delivery"]
+    parcel = only_parcel(store)
+    assert parcel["status"] == "out_for_delivery" and "missing_since" not in parcel["extra"]
+    # However long that goes on, it is never called gone.
+    a_day_later(store)
+    assert news(sync(world)) == [] and only_parcel(store)["status"] == "out_for_delivery"
+
+
+def test_an_order_the_shop_no_longer_knows_is_called_gone_after_a_day(world, monkeypatch):
+    store, _, shop, _ = world
+    sync(world, order())
+    asked_one_by_one(shop, monkeypatch, {})
+    assert sync(world) == [] and only_parcel(store)["extra"]["missing_since"]
+    a_day_later(store)
+    assert news(sync(world)) == ["problem"]
+    assert only_parcel(store)["description"] == importer.GONE_TEXT
+
+
+def test_an_answer_that_could_not_be_had_says_nothing_about_an_order(world, monkeypatch):
+    store, _, shop, _ = world
+    sync(world, order())
+    asked_one_by_one(shop, monkeypatch, {"302-1": CarrierError("unavailable")})
+    assert sync(world) == []
+    assert "missing_since" not in only_parcel(store)["extra"]
+
+
+def test_a_parcel_its_order_no_longer_holds_is_called_gone_too(world, monkeypatch):
+    store, _, shop, _ = world
+    # The shop brings the parcel itself, under a number of its own: it has its own card.
+    sync(world, order(tracking_number="TB1"))
+    assert only_parcel(store)["carrier"] == "test.shop"
+    # The order is still known, but it shows another parcel: ours is not told of any more.
+    other = order(key="s9", status=Status.DELIVERED, description="Delivered")
+    asked_one_by_one(shop, monkeypatch, {"302-1": other})
+    assert sync(world) == [] and only_parcel(store)["extra"]["missing_since"]
+    a_day_later(store)
+    assert news(sync(world)) == ["problem"]
+
+
+def test_only_so_many_orders_are_asked_for_one_by_one_in_a_sync(world, monkeypatch):
+    store, _, shop, _ = world
+    sync(world, *[order(reference=f"302-{n}") for n in range(1, 9)])
+    asked = asked_one_by_one(shop, monkeypatch, {})
+    sync(world)
+    assert len(asked) == importer.MAX_UNLISTED
+
+
+def test_a_carrier_that_lags_behind_the_shop_does_not_take_the_card_back(world):
+    store = world[0]
+    configure_post(store)
+    sent = {"carrier_name": "Post", "tracking_number": "PO123456"}
+    sync(world, order(**sent))
+    shop_said = sync(
+        world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery", **sent)
+    )
+    assert news(shop_said) == ["out_for_delivery"]
+    zone = timezone(store.get_settings())
+
+    def carrier_says(status, words):
+        result = TrackingResult(
+            status, words, events=[TrackingEvent(datetime.now(UTC), status, words)]
+        )
+        return record_result(store, only_parcel(store), result, 120, zone, datetime.now(UTC))
+
+    # The carrier answers for the first time and is behind: the card stays where it is.
+    assert news(carrier_says(Status.IN_TRANSIT, "Sorted")) == []
+    parcel = only_parcel(store)
+    assert parcel["status"] == "out_for_delivery" and parcel["description"] == "Out for delivery"
+    assert parcel["extra"]["relayed"] == "1" and parcel["last_error"] is None
+    # It catches up: nothing new to tell, and from here on its word counts alone.
+    assert news(carrier_says(Status.OUT_FOR_DELIVERY, "On the van")) == []
+    assert "relayed" not in only_parcel(store)["extra"]
+    assert news(carrier_says(Status.DELIVERED, "Handed over")) == ["delivered"]
+
+
+def test_the_shops_word_at_the_hand_over_joins_the_history(world):
+    store = world[0]
+    configure_post(store)
+    sync(world, order())  # "Arriving tomorrow", told by the shop
+    sent = {"carrier_name": "Post", "tracking_number": "PO123456"}
+    sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery", **sent))
+    told = [e["description"] for e in store.parcel_events(only_parcel(store)["id"])]
+    assert told == ["Arriving tomorrow", "Out for delivery"]
+
+
+def test_news_the_shop_passes_on_do_not_pose_as_the_carriers_answer(world):
+    store = world[0]
+    configure_post(store)
+    sent = {"carrier_name": "Post", "tracking_number": "PO123456"}
+    sync(world, order(**sent))
+    parcel = only_parcel(store)
+    earlier = "2026-01-01T00:00:00+00:00"
+    store.update_parcel(
+        parcel["id"],
+        last_checked_at=earlier,
+        last_success_at=earlier,
+        last_error="not_found",
+        error_count=1,
+    )
+    sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery", **sent))
+    parcel = only_parcel(store)
+    assert (parcel["last_checked_at"], parcel["last_success_at"]) == (earlier, earlier)
+    assert parcel["last_error"] == "not_found"
+    # Once it arrived nobody is asked again: the old error goes with it.
+    sync(world, order(status=Status.DELIVERED, description="Delivered", **sent))
+    parcel = only_parcel(store)
+    assert parcel["status"] == "delivered" and parcel["last_error"] is None
+
+
+def test_a_carrier_that_keeps_failing_is_overtaken_by_the_shop(world):
+    store = world[0]
+    configure_post(store)
+    sent = {"carrier_name": "Post", "tracking_number": "PO123456"}
+    sync(world, order(**sent))
+    parcel = only_parcel(store)
+    zone = timezone(store.get_settings())
+    record_result(
+        store, parcel, TrackingResult(Status.IN_TRANSIT, "Sorted"), 120, zone, datetime.now(UTC)
+    )
+    delivered = order(status=Status.DELIVERED, description="Delivered", **sent)
+    store.update_parcel(
+        parcel["id"], last_error="unauthorized", error_count=importer.SILENT_AFTER - 1
+    )
+    assert sync(world, delivered) == []  # a slip or two: the carrier's word still counts
+    store.update_parcel(parcel["id"], error_count=importer.SILENT_AFTER)
+    assert news(sync(world, delivered)) == ["delivered"]
+
+
+def test_the_carrier_the_user_chose_is_stood_in_for_until_it_tells(world):
+    store, again = unclear(world)
+    again()
+    registry = Registry([world[2], Lookalike("test.red"), Lookalike("test.blue")], {})
+    importer.settle_carrier(store, parcel_of(store), registry.get("test.red"))
+    assert parcel_of(store)["extra"]["relayed"] == "1"
+    # The wrong one, perhaps: it never answers. The shop's news reach the card all the same.
+    notices = again(status=Status.OUT_FOR_DELIVERY, description="Out for delivery")
+    assert news(notices) == ["out_for_delivery"]
+    assert parcel_of(store)["carrier"] == "test.red"
+
+
+def test_a_parcel_with_its_carrier_stays_there_when_the_shop_stops_naming_it(world):
+    store, registry, shop, tmp_path = world
+    registry = Registry([shop, Lookalike("test.red"), Lookalike("test.blue")], {})
+    world = (store, registry, shop, tmp_path)
+    number = {"tracking_number": "10000000000001"}
+    sync(world, order(carrier_name="test.red", **number))
+    assert parcel_of(store)["carrier"] == "test.red"
+    # The name is gone from the shop's page, and the number alone fits two carriers.
+    assert sync(world, order(**number)) == []
+    parcel = parcel_of(store)
+    assert parcel["carrier"] == "test.red" and "choose_carrier" not in parcel["extra"]
+
+
+def test_an_old_order_asked_for_by_name_stays_in_sight(world, monkeypatch):
+    from parcelmaster.tracking import auto_archive
+
+    store, registry, shop, tmp_path = world
+    importer._set_state(store, shop.id, connected=True)
+    long_ago = datetime.now(UTC) - timedelta(days=20)
+    old = order(status=Status.DELIVERED, description="Delivered", status_time=long_ago)
+    asked_one_by_one(shop, monkeypatch, {"302-1": old})
+    asyncio.run(importer.fetch_one(store, registry, shop, tmp_path, "302-1"))
+    assert auto_archive(store) == 0
+    assert [s["reference"] for s in store.list_shipments(False)] == ["302-1"]
+
+
+def test_what_was_removed_for_good_comes_back_when_asked_for_by_name(world, monkeypatch):
+    store, registry, shop, tmp_path = world
+    importer._set_state(store, shop.id, connected=True)
+    sent = order(status=Status.IN_TRANSIT, carrier_name="Other", tracking_number="XX1")
+    sync(world, sent)
+    [card] = store.list_shipments(False)
+    importer.dismiss(store, "Shop", card["reference"])
+    store.delete_shipment(card["id"])
+    # Its page cannot be read just now, so the parcel comes without its number.
+    asked_one_by_one(shop, monkeypatch, {"302-1": order()})
+    asyncio.run(importer.fetch_one(store, registry, shop, tmp_path, "302-1"))
+    assert [s["reference"] for s in store.list_shipments(False)] == ["302-1"]
+
+
+def test_signing_in_anew_keeps_what_else_is_set_for_the_account(world):
+    store, _, shop, _ = world
+    settings = store.get_settings()
+    settings["carriers"]["test.shop"] |= {"sync_minutes": 60, "enabled": False}
+    store.save_settings(settings)
+    assert connect(world, [], {"email": "new@example.org", "password": "pw2"}) is None
+    own = store.get_settings()["carriers"]["test.shop"]
+    assert own == {
+        "email": "new@example.org",
+        "password": "pw2",
+        "sync_minutes": 60,
+        "enabled": False,
+    }

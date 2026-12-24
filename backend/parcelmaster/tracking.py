@@ -23,7 +23,7 @@ from .carriers.base import (
 )
 from .carriers.registry import Registry
 from .db import Store
-from .status import FINAL, Status
+from .status import FINAL, PROGRESS, Status
 
 log = logging.getLogger(__name__)
 
@@ -217,7 +217,7 @@ def pickup_deadline(parcel: dict[str, Any], module: CarrierModule | None) -> dat
 
 
 def _collected(
-    store: Store, parcel: dict[str, Any], result: TrackingResult, now: datetime
+    store: Store, parcel: dict[str, Any], result: TrackingResult, now: datetime, relayed: bool
 ) -> list[TrackingEvent]:
     """The steps kept so far, with the state just told added if the carrier tells a new one.
 
@@ -231,7 +231,11 @@ def _collected(
         for e in store.parcel_events(parcel["id"])
     ]
     told = parcel["extra"].get("told")
-    if result.description and told != _told(result) and (told is not None or not events):
+    # A shop's word about a parcel just handed over joins the history the shop wrote.
+    news = (
+        told is not None or not events or (relayed and events[-1].description != result.description)
+    )
+    if result.description and told != _told(result) and news:
         since = plausible(result.told_at) or now
         events.append(TrackingEvent(since, result.status, result.description, result.location))
     return events
@@ -288,8 +292,21 @@ def record_result(
     when the carrier is asked next, and what went wrong asking it, stays as it is.
     """
     tidy(result)
+    # The shop told of this parcel further along than its carrier does now: the
+    # carrier lags. Its history is taken, the state stays, and the shop goes on
+    # standing in until the carrier has caught up.
+    lagging = (
+        not relayed
+        and bool(parcel["extra"].get("relayed"))
+        and PROGRESS.get(result.status, 0) < PROGRESS.get(Status(parcel["status"]), 0)
+    )
+    if lagging:
+        result.status = Status(parcel["status"])
+        result.description = parcel["description"]
+        result.location = parcel["location"]
+        result.keep_window = True
     if result.collect:
-        result.events = _collected(store, parcel, result, now)
+        result.events = _collected(store, parcel, result, now, relayed)
     events = sorted(
         (
             {
@@ -337,7 +354,12 @@ def record_result(
         delay = min(delay, max(MIN_LIVE_MINUTES, result.again_in_minutes))
     if result.hold_minutes and delay:
         delay = result.hold_minutes
+    # A shop's word leaves the carrier's own business alone: when it is asked
+    # next and what went wrong asking it. Once the parcel has arrived, nobody
+    # is asked again, so an old error would stand on the card for good.
     asking: dict[str, Any] = {}
+    if relayed and status in FINAL:
+        asking = {"last_error": None, "error_count": 0}
     if not relayed:
         asking = {
             "last_error": None,
@@ -366,8 +388,10 @@ def record_result(
             if status is Status.READY_FOR_PICKUP
             else None
         ),
-        last_checked_at=now_iso,
-        last_success_at=now_iso,
+        # "Asked" and "answered" are the carrier's; a shop's word only fills them
+        # where they are empty, so the parcel does not count as never looked at.
+        last_checked_at=(parcel["last_checked_at"] or now_iso) if relayed else now_iso,
+        last_success_at=(parcel["last_success_at"] or now_iso) if relayed else now_iso,
         **asking,
     )
     store.replace_events(parcel["id"], events)
@@ -409,7 +433,7 @@ def record_result(
     # Whose word this was: the shop's stands in until the carrier itself tells.
     if relayed:
         extra["relayed"] = "1"
-    else:
+    elif not lagging:
         extra.pop("relayed", None)
     if extra != parcel["extra"]:
         store.set_parcel_extra(parcel["id"], extra)

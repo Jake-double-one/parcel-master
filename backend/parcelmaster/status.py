@@ -27,6 +27,19 @@ _ATTENTION_ORDER = (
 )
 
 
+#: How far along its way a status is. Two sources telling of one parcel are
+#: weighed by it: the one that is further along is the one to believe.
+PROGRESS = {
+    Status.REGISTERED: 1,
+    Status.IN_TRANSIT: 2,
+    Status.OUT_FOR_DELIVERY: 3,
+    Status.PROBLEM: 3,
+    Status.READY_FOR_PICKUP: 4,
+    Status.DELIVERED: 5,
+    Status.RETURNED: 5,
+}
+
+
 def aggregate(statuses: list[Status]) -> Status:
     """Status of a shipment made of several parcels.
 
