@@ -284,7 +284,7 @@ def parse_web_response(payload: Any) -> TrackingResult:
 
     listed = history.get("events")
     raw_events = [
-        e for e in (listed if isinstance(listed, list) else [])[:200] if isinstance(e, dict)
+        e for e in (listed if isinstance(listed, list) else [])[-200:] if isinstance(e, dict)
     ]
     events = []
     for index, event in enumerate(raw_events):

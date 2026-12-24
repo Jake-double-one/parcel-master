@@ -14,11 +14,12 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from parcelmaster.carriers import wording
 from parcelmaster.carriers.base import (
     CarrierModule,
     Field,
@@ -26,7 +27,7 @@ from parcelmaster.carriers.base import (
     TrackingEvent,
     TrackingResult,
 )
-from parcelmaster.status import Status
+from parcelmaster.status import PROGRESS, Status
 
 log = logging.getLogger(__name__)
 
@@ -36,80 +37,10 @@ PAGE_URL = "https://my.dpd.de/redirect.aspx?action=1&pno={number}"
 #: The length kept of each text.
 MAX_TEXT = 300
 
-#: Words that, between "wurde" and the verb, make a sentence about something else
-#: than the arrival: what is about to happen, the hand-over to DPD, the sender's door.
-_NOT_THE_END = r"\bwird\b|\ban dpd\b|\b(beim|vom|bei dem|von dem) (versender|absender)\b|\bkann\b"
-
-# The sentences DPD uses, German and English. "Delivered" ends the tracking,
-# so it is asked last and never for what is about to happen or did not happen.
-_STEPS = (
-    (
-        re.compile(
-            r"zurück an den (absender|versender)|rücksendung|retour"
-            r"|return(ed)? to (the )?(sender|consignor)|being returned",
-            re.I,
-        ),
-        Status.RETURNED,
-    ),
-    (
-        re.compile(
-            r"nicht (zugestellt|zustellen|angetroffen|zustellbar|möglich)|konnten? nicht"
-            r"|zustellversuch"
-            r"|zustellhindernis|annahme verweigert|beschädigt|verzöger|fehlgeleitet"
-            r"|\b(sie|dich|euch) verpasst\b|komme noch ?(ein)?mal"
-            r"|could not|not (be )?delivered|unsuccessful|refused|damaged|delay|misrouted"
-            r"|missed you|sorry we missed|try again",
-            re.I,
-        ),
-        Status.PROBLEM,
-    ),
-    (
-        re.compile(
-            r"(paketshop|pickup|abholstation)[^.]{0,200}?(abgegeben|hinterlegt|bereit|zugestellt"
-            r"|noch nicht abgeholt)|zur abholung|abholbereit|kann abgeholt werden"
-            r"|ready for (pick-?up|collection)"
-            r"|(delivered|handed) to (a |the )?(pickup|parcel ?shop)",
-            re.I,
-        ),
-        Status.READY_FOR_PICKUP,
-    ),
-    (
-        re.compile(
-            r"in zustellung|zustellfahrzeug|wird heute zugestellt|out for delivery"
-            r"|on the delivery vehicle|will be delivered today",
-            re.I,
-        ),
-        Status.OUT_FOR_DELIVERY,
-    ),
-    (
-        re.compile(
-            r"auftragsdaten|paketdaten|noch nicht (an dpd|bei dpd)"
-            r"|order (information|data)|parcel data|not yet (been )?(handed|received)",
-            re.I,
-        ),
-        Status.REGISTERED,
-    ),
-    (
-        re.compile(
-            # Handed over to DPD, or collected at the sender, is the start, not the end.
-            rf"\b(wurde|ist)\b(?:(?!{_NOT_THE_END})[^.]){{0,80}}?\b(zugestellt|abgeholt|übergeben)\b"
-            r"|\bwurde (hinterlegt in|abgestellt)\b"
-            r"|^(paket )?zugestellt\b|erfolgreich zugestellt"
-            r"|\b(has|was) been (delivered|collected)\b(?! (by|from) )"
-            r"|^delivered\b",
-            re.I,
-        ),
-        Status.DELIVERED,
-    ),
-)
-
 
 def step_status(text: str) -> Status:
     """The status one sentence of DPD stands for."""
-    for words, status in _STEPS:
-        if words.search(text):
-            return status
-    return Status.IN_TRANSIT
+    return wording.read(text)
 
 
 def _words(value: Any) -> str:
@@ -191,8 +122,8 @@ def page_history(value: Any) -> list[TrackingEvent]:
         status = step_status(text)
         # Why it went wrong is worth keeping; who signed for a parcel is not ours to keep.
         more = _words(scan.get("more")).rstrip(". ")
-        if more and Status.PROBLEM in (status, step_status(more)):
-            status, text = Status.PROBLEM, f"{text}. {more}"[:MAX_TEXT]
+        if more and status is Status.PROBLEM:
+            text = f"{text}. {more}"[:MAX_TEXT]
         place = _words(scan.get("place"))[:80] or None
         events.append(TrackingEvent(when, status, text, place))
     # The page names the minute and lists the newest first: scans of one minute
@@ -297,26 +228,42 @@ class DpdDe(CarrierModule):
             listed = history or steps
             if listed:
                 events, newest = listed, listed[0]
-                later = next(
+                # What the page says of the parcel now is never older than the list it
+                # shows, which may have been read hours ago. So its word leads where it
+                # tells of more: an end, a problem, a parcel further along, or the van
+                # out again on the day after a failed attempt.
+                lead = next(
                     (
                         (state, words)
                         for state, words in zip(map(step_status, told), told, strict=True)
-                        if state in _SETTLING
-                        and state is not newest.status
-                        # Nothing but its own end follows a parcel that arrived. Only
-                        # the last of the five steps may mean "arrived at the shop".
-                        and (
-                            newest.status not in _OVER
-                            or state in _OVER
-                            or (not history and state is Status.READY_FOR_PICKUP)
-                        )
+                        if state is not Status.IN_TRANSIT
                     ),
                     None,
                 )
+                later = None
+                if lead and lead[0] is not newest.status:
+                    state = lead[0]
+                    again = (
+                        state is Status.OUT_FOR_DELIVERY
+                        and newest.status is Status.PROBLEM
+                        and newest.timestamp.date() < now.date()
+                    )
+                    if newest.status in _OVER:
+                        # Nothing but its own end follows a parcel that arrived. Only
+                        # the last of the five steps may mean "arrived at the shop".
+                        fits = state in _OVER or (not history and state is Status.READY_FOR_PICKUP)
+                    else:
+                        ahead = PROGRESS.get(state, 0) > PROGRESS.get(newest.status, 0)
+                        fits = state in _SETTLING or ahead or again
+                    later = lead if fits else None
                 if later:
-                    # The list was read before this happened; what the page says now leads.
-                    since = _time(parcel.get("when")) or datetime.now(UTC)
-                    newest = TrackingEvent(since, later[0], later[1])
+                    # No time is told for it. Right after the newest line, and not
+                    # before today, holds still however often the page is read.
+                    after = max(
+                        newest.timestamp + timedelta(seconds=1),
+                        datetime(now.year, now.month, now.day, 0, 0, 1),
+                    )
+                    newest = TrackingEvent(_time(parcel.get("when")) or after, later[0], later[1])
                     events = [newest, *listed]
                 going = newest.status not in (Status.DELIVERED, Status.RETURNED)
                 van = _spot(parcel.get("van")) if going else None
@@ -330,6 +277,7 @@ class DpdDe(CarrierModule):
                     left_at=place,
                     location=newest.location,
                     events=events,
+                    coarse=not history,  # five steps with days are less than scans with times
                     eta_from=eta_from if going else None,
                     eta_to=eta_to if going else None,
                     keep_window=not going or eta_from is None,

@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -103,6 +104,14 @@ def _page_time(value: Any) -> datetime | None:
         return datetime.fromisoformat(value.strip()) if isinstance(value, str) else None
     except ValueError:
         return None
+
+
+def _when(event: TrackingEvent) -> datetime:
+    """An event's time for sorting: with a zone it is put into Germany's, without one it is that."""
+    stamp = event.timestamp
+    return (
+        stamp.astimezone(ZoneInfo("Europe/Berlin")).replace(tzinfo=None) if stamp.tzinfo else stamp
+    )
 
 
 def _live_window(value: Any) -> tuple[datetime | None, datetime | None]:
@@ -244,7 +253,7 @@ class GlsDe(CarrierModule):
                     )
                 )
             # Newest first; a time with a zone next to one without must not break the sort.
-            events.sort(key=lambda event: event.timestamp.replace(tzinfo=None), reverse=True)
+            events.sort(key=_when, reverse=True)
             shown.append((number, parcel, events))
         return shown
 

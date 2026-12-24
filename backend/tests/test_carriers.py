@@ -1040,3 +1040,74 @@ def test_amazon_takes_today_from_germany_and_reads_only_real_hours():
     assert amazon.hours_in_headline("Heute 15:45 - 17:45") == ((15, 45), (17, 45))
     assert amazon.hours_in_headline("Heute 15:75 - 17:99") is None
     assert amazon.stops_on_map(5) is None and amazon.stops_on_map("3 Stopps entfernt") == 3
+
+
+def test_dpd_page_says_more_than_a_list_read_earlier():
+    from datetime import datetime, timedelta
+
+    today = datetime.now().replace(hour=8, minute=14, second=0, microsecond=0)
+    yesterday = today - timedelta(days=1)
+
+    def scan(when, text):
+        return {"when": when.isoformat(timespec="minutes"), "text": text, "place": "Musterstadt"}
+
+    # The list was read in the morning; the label has moved on, and the van is on the map.
+    morning = [scan(today.replace(hour=4), "Im Paketzustellzentrum.")]
+    page = {"number": "10000000000001", "status": "In Zustellung", "history": morning}
+    live = {**page, "stops": 7, "van": [50.1, 8.1], "home": [50.2, 8.2]}
+    [(_, result)] = DPD.take_from_companion({"parcels": [live]})
+    assert result.status is Status.OUT_FOR_DELIVERY and result.stops_left == 7
+    assert result.van == (50.1, 8.1) and len(result.events) == 2
+    # Told again a minute later, the added line keeps its time: no news is made of it.
+    [(_, again)] = DPD.take_from_companion({"parcels": [{**live, "stops": 6}]})
+    assert again.events[0].timestamp == result.events[0].timestamp
+    assert result.events[0].timestamp > result.events[1].timestamp
+
+    # Nobody met yesterday, out again today: the label counts. The same scan from
+    # today stands, for the label may simply not have caught up.
+    failed = "Leider konnten wir Ihr Paket nicht zustellen."
+    for when, wanted in ((yesterday, Status.OUT_FOR_DELIVERY), (today, Status.PROBLEM)):
+        [(_, result)] = DPD.take_from_companion(
+            {"parcels": [{**page, "history": [scan(when, failed)]}]}
+        )
+        assert result.status is wanted
+    # A label that is behind the list does not take it back.
+    ahead = [scan(today, "In Zustellung."), *morning]
+    [(_, result)] = DPD.take_from_companion(
+        {"parcels": [{**page, "status": "Paket unterwegs", "history": ahead}]}
+    )
+    assert result.status is Status.OUT_FOR_DELIVERY and len(result.events) == 2
+
+
+def test_dpd_more_info_belongs_to_the_failed_scan_only():
+    waiting = {
+        "when": "2026-12-17T14:34",
+        "text": "Bei Pickup Paketshop abgegeben, vom Empfänger noch nicht abgeholt.",
+        "more": "Zustellversuch 1, Empfänger nicht da",
+    }
+    page = {"number": "10000000000001", "status": "x", "history": [waiting]}
+    [(_, result)] = DPD.take_from_companion({"parcels": [page]})
+    assert result.status is Status.READY_FOR_PICKUP
+    assert "Zustellversuch" not in result.events[0].description
+
+
+def test_dhl_and_hermes_keep_the_newest_of_a_history_without_end():
+    steps = [
+        {
+            **hermes_step(f"Schritt {n}"),
+            "timestamp": f"2026-11-{1 + n // 24:02d}T{n % 24:02d}:00:00Z",
+        }
+        for n in range(205)
+    ]
+    steps.append(
+        {**hermes_step("Die Sendung wurde zugestellt."), "timestamp": "2026-11-20T08:00:00Z"}
+    )
+    result = hermes_parse(hermes_answer(parcelProgress=steps))
+    assert result.status is Status.DELIVERED and len(result.events) == 200
+
+
+def test_amazon_reads_no_hours_from_a_time_that_is_none():
+    from parcelmaster.carriers.de import amazon
+
+    assert amazon.parse_hours("Arriving today 3:45 pm - 5:45 pm") == ((15, 45), (17, 45))
+    assert amazon.parse_hours("Arriving today 3:75 pm - 5:99 pm") is None

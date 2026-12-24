@@ -269,7 +269,9 @@ def parse_hours(text: str | None) -> tuple[tuple[int, int], tuple[int, int]] | N
     match = _HOURS.fullmatch(" ".join((text or "").lower().split()).rstrip("."))
     if not match:
         return None
-    return _clock_24(*match.group(2, 3, 4)), _clock_24(*match.group(5, 6, 7))
+    start, end = _clock_24(*match.group(2, 3, 4)), _clock_24(*match.group(5, 6, 7))
+    # "3:75 pm" is no time of day: such a line names no hours.
+    return (start, end) if max(start[0], end[0]) < 24 and max(start[1], end[1]) < 60 else None
 
 
 def translate(text: str, phrase: Any) -> str:

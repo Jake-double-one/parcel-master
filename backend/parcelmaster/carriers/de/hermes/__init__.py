@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from parcelmaster.carriers import wording
 from parcelmaster.carriers.base import (
     CarrierError,
     CarrierModule,
@@ -42,44 +43,22 @@ CLOSE_STOPS = 5
 
 # The answer names each step in words and with a code of its own. The codes are
 # not documented, so both are read: the code where it is plain, else the words.
-_RETURNED = re.compile(
-    r"RETURN|RETOURE|zurück an den (absender|versender)|rücksendung|zurückgesandt"
-    r"|return(ed)? to (the )?sender|being returned",
-    re.I,
-)
-# "Delivered" ends the tracking, so only the past tense counts: "wird morgen
-# zugestellt" and "konnte nicht zugestellt werden" must not match, and neither
-# "wurde geladen und wird heute zugestellt", where "wurde" belongs to the loading.
-_DELIVERED = re.compile(
-    # The bare codes count only as a whole: "NOT_DELIVERED" and "will be delivered" do not.
-    r"^(DELIVERED|COLLECTED)$"
-    r"|wurde(?:(?!\bwird\b|\ban hermes\b|\b(beim|vom) (versender|absender)\b)[^.]){0,80}?"
-    r"(zugestellt|abgeholt|übergeben)"
-    r"|erfolgreich zugestellt"
-    r"|(has|was) been (successfully )?(delivered|collected)|was delivered",
-    re.I,
-)
-_FAILED = re.compile(
-    r"NOT_DELIVERED|nicht (zugestellt|angetroffen|zustellbar|möglich)|zustellversuch|konnte nicht"
-    r"|could not be delivered|not (be )?delivered|nobody (was )?(at home|met)"
-    r"|delivery attempt",
-    re.I,
-)
-_READY_FOR_PICKUP = re.compile(
-    r"READY_FOR_COLLECTION|DELIVERED_TO_PARCELSHOP|zur abholung bereit|abholbereit"
-    r"|liegt (im|in)[^.]{0,80}bereit"
-    r"|ready for (collection|pick-?up)",
-    re.I,
-)
-_OUT_FOR_DELIVERY = re.compile(
-    r"OUT_FOR_DELIVERY|IN_DELIVERY|DELIVERY_TOUR|in (der )?zustellung|zustellfahrzeug|zustelltour"
-    r"|wird (heute|voraussichtlich heute) zugestellt|out for delivery|on the delivery vehicle",
-    re.I,
-)
-_REGISTERED = re.compile(
-    r"ANNOUNCED|elektronisch angekündigt|angekündigt|noch nicht (bei|an) hermes"
-    r"|has been announced|announced electronically",
-    re.I,
+# A code counts by what it says as a whole: "NOT_DELIVERED" is no delivery, and
+# "DELIVERED_TO_PARCELSHOP" is a parcel that waits.
+_CODE_RULES: tuple[tuple[re.Pattern[str], Status], ...] = (
+    (re.compile(r"NOT_|FAILED|REFUSED|DAMAGED|UNDELIVERABLE"), Status.PROBLEM),
+    (re.compile(r"RETURNED|RETURN_DELIVERED|BACK_TO_SENDER"), Status.RETURNED),
+    (
+        re.compile(r"READY_FOR_COLLECTION|READY_FOR_PICKUP|TO_PARCELSHOP|AT_PARCELSHOP"),
+        Status.READY_FOR_PICKUP,
+    ),
+    (
+        re.compile(r"COLLECTED_(BY|FROM)_(RECIPIENT|CONSIGNEE|CUSTOMER|PARCELSHOP)"),
+        Status.DELIVERED,
+    ),
+    (re.compile(r"(^|_)DELIVERED(_|$)"), Status.DELIVERED),
+    (re.compile(r"OUT_FOR_DELIVERY|IN_DELIVERY|DELIVERY_TOUR"), Status.OUT_FOR_DELIVERY),
+    (re.compile(r"ANNOUNCED"), Status.REGISTERED),
 )
 
 
@@ -117,28 +96,17 @@ _CODES = {
 
 def _step_status(step: dict[str, Any]) -> Status:
     """The status one step of the history stands for."""
-    code = str(step.get("parcelStatus") or "")
+    code = str(step.get("parcelStatus") or "").upper()
     text = str(step.get("historyText") or "")
-    if code.upper() in _CODES:
-        return _CODES[code.upper()]
-    for words in (code, text):
-        if not words:
-            continue
-        if _RETURNED.search(words):
-            return Status.RETURNED
-        if _FAILED.search(words):
-            return Status.PROBLEM
-        if _READY_FOR_PICKUP.search(words):
-            return Status.READY_FOR_PICKUP
-        if _DELIVERED.search(words):
-            return Status.DELIVERED
-        if _OUT_FOR_DELIVERY.search(words):
-            return Status.OUT_FOR_DELIVERY
-        if _REGISTERED.search(words):
-            return Status.REGISTERED
-    if str(step.get("status") or "").upper() == "UNHAPPY":
+    if code in _CODES:
+        return _CODES[code]
+    for words, status in _CODE_RULES:
+        if words.search(code):
+            return status
+    told = wording.read(text) if text else Status.IN_TRANSIT
+    if told is Status.IN_TRANSIT and str(step.get("status") or "").upper() == "UNHAPPY":
         return Status.PROBLEM
-    return Status.IN_TRANSIT
+    return told
 
 
 def parse_response(payload: Any) -> TrackingResult:
@@ -147,7 +115,7 @@ def parse_response(payload: Any) -> TrackingResult:
     if not isinstance(shipment, dict) or not shipment:
         raise CarrierError("not_found")
     progress = shipment.get("parcelProgress")
-    steps = [step for step in (progress if isinstance(progress, list) else [])[:200]]
+    steps = [step for step in (progress if isinstance(progress, list) else [])[:1000]]
     steps = [step for step in steps if isinstance(step, dict)]
     events = [
         TrackingEvent(
@@ -159,6 +127,7 @@ def parse_response(payload: Any) -> TrackingResult:
     ]
     events.sort(key=_moment)
     events.reverse()  # newest first, like everywhere else
+    del events[200:]  # the oldest of a history without end
 
     attributes = shipment.get("parcelAttributes")
     attributes = attributes if isinstance(attributes, dict) else {}

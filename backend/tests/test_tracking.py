@@ -891,3 +891,33 @@ def test_a_push_service_gets_only_so_long_to_answer(world, monkeypatch):
     notifier = Notifier(store, registry, Translations({}), "mailto:test@example.org")
     report = notifier._push(store.push_subscriptions(), {"title": "x", "body": "y"})
     assert report["sent"] == 1 and seen[0]["timeout"] == PUSH_TIMEOUT
+
+
+def test_rough_steps_do_not_undo_a_fuller_history_or_a_problem(world):
+    store, _, _, _, parcel_id = world
+    zone, now = ZoneInfo("Europe/Berlin"), datetime.now(UTC)
+    day = datetime(2026, 12, 17)
+    scans = [
+        TrackingEvent(day.replace(hour=14, minute=34), Status.PROBLEM, "Nobody met", "Musterstadt"),
+        TrackingEvent(day.replace(hour=8, minute=14), Status.OUT_FOR_DELIVERY, "On the van"),
+        TrackingEvent(day.replace(hour=4), Status.IN_TRANSIT, "At the depot"),
+    ]
+    full = TrackingResult(Status.PROBLEM, "Nobody met", "Musterstadt", events=scans)
+    record_result(store, store.get_parcel(parcel_id), full, 120, zone, now)
+
+    # The page is opened anew and lists only its five steps, a day each.
+    steps = [
+        TrackingEvent(day.replace(second=1), Status.OUT_FOR_DELIVERY, "Out for delivery"),
+        TrackingEvent(day, Status.IN_TRANSIT, "On its way"),
+    ]
+    rough = TrackingResult(Status.OUT_FOR_DELIVERY, "Out for delivery", events=steps, coarse=True)
+    assert record_result(store, store.get_parcel(parcel_id), rough, 120, zone, now) == []
+    parcel = store.get_parcel(parcel_id)
+    assert (parcel["status"], parcel["description"]) == ("problem", "Nobody met")
+    assert len(store.parcel_events(parcel_id)) == 3
+    # The end is the end, though: rough steps may tell of it.
+    steps.insert(0, TrackingEvent(day.replace(second=2), Status.DELIVERED, "Delivered"))
+    done = TrackingResult(Status.DELIVERED, "Delivered", events=steps, coarse=True)
+    notices = record_result(store, store.get_parcel(parcel_id), done, 120, zone, now)
+    assert [n.kind for n in notices if n.kind != "step"] == ["delivered"]
+    assert len(store.parcel_events(parcel_id)) == 4  # the scans stay, the end is added

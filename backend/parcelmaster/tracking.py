@@ -305,6 +305,16 @@ def record_result(
         result.description = parcel["description"]
         result.location = parcel["location"]
         result.keep_window = True
+    if result.coarse:
+        filed = store.parcel_events(parcel["id"])
+        held = PROGRESS.get(result.status, 0) <= PROGRESS.get(Status(parcel["status"]), 0)
+        if len(filed) >= len(result.events):
+            result.collect = True  # what is filed tells as much or more: it stays
+        if held and result.status not in FINAL and Status(parcel["status"]) is not Status.UNKNOWN:
+            # Rough steps know no problem and no shop: they do not take those back.
+            result.status = Status(parcel["status"])
+            result.description = parcel["description"]
+            result.location = parcel["location"]
     if result.collect:
         result.events = _collected(store, parcel, result, now, relayed)
     events = sorted(
