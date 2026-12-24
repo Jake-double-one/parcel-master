@@ -44,7 +44,24 @@ TRACKING_NOTES = (
     "van",
     "home",
     "chosen_carrier",
+    "told",
+    "relayed",
 )
+#: How far along its way a status is. A shop's word about a parcel its carrier
+#: follows counts only where it is further along than what is filed.
+_PROGRESS = {
+    Status.REGISTERED: 1,
+    Status.IN_TRANSIT: 2,
+    Status.OUT_FOR_DELIVERY: 3,
+    Status.PROBLEM: 3,
+    Status.READY_FOR_PICKUP: 4,
+    Status.DELIVERED: 5,
+    Status.RETURNED: 5,
+}
+#: An order the service stopped listing is taken for gone after this long.
+GONE_AFTER = timedelta(hours=24)
+#: What is filed about it then, in the words the modules translate.
+GONE_TEXT = "No longer listed, perhaps cancelled"
 #: How the reference of a delivery begins that is only known through a shared link.
 SHARED = "share:"
 MAX_DISMISSED = 500
@@ -288,6 +305,18 @@ def _drop_stale_placeholders(
             store.delete_shipment(order["id"])  # every parcel has a card of its own
 
 
+def _put_away(store: Store, module: ImporterModule, item: ImportedShipment) -> dict | None:
+    """The order's card, if it lies in the bin or the archive with this item's parcel in it."""
+    if PART not in item.reference:
+        return None
+    order = store.find_by_reference(module.name, order_of(item.reference))
+    if order is None or not (order["deleted_at"] or order["archived_at"]):
+        return None
+    keys = {parcel.key for parcel in item.parcels}
+    held = any(parcel["extra"].get("import_key") in keys for parcel in order["parcels"])
+    return order if held else None
+
+
 def _without_own_cards(
     store: Store, module: ImporterModule, items: list[ImportedShipment]
 ) -> list[ImportedShipment]:
@@ -299,6 +328,7 @@ def _without_own_cards(
     Stand-ins filed that way earlier are cleared away.
     """
     result: list[ImportedShipment] = []
+    dismissed = store.get_value(DISMISSED_KEY) or []
     for item in items:
         if item.reference.startswith(SHARED) or PART in item.reference:
             result.append(item)
@@ -307,7 +337,11 @@ def _without_own_cards(
             parcel.key
             for parcel in item.parcels
             if not parcel.tracking_number
-            and store.find_by_reference(module.name, f"{item.reference}{PART}{parcel.key}")
+            and (
+                store.find_by_reference(module.name, f"{item.reference}{PART}{parcel.key}")
+                # A card the user removed for good counts too: its parcel does not come back.
+                or [module.name, f"{item.reference}{PART}{parcel.key}"] in dismissed
+            )
         }
         if not own:
             result.append(item)
@@ -360,11 +394,13 @@ def apply(
     module: ImporterModule,
     found: list[ImportedShipment],
     wanted: bool = False,
+    complete: bool = False,
 ) -> list[Notice]:
     """Bring the stored shipments in line with what the service reports.
 
     ``wanted`` means the user asked for exactly these orders: they are filed
-    whatever their state, and come back from the archive.
+    whatever their state, and come back from the archive. ``complete`` means
+    ``found`` is everything the service lists, so what is missing from it is gone.
     """
     settings = store.get_settings()
     zone = timezone(settings)
@@ -395,6 +431,15 @@ def apply(
                 continue  # the user is done with this order
             store.set_archived(shipment["id"], False)
         if shipment is None:
+            away = _put_away(store, module, item)
+            if away is not None:
+                # Its parcel got a number while the order lay in the bin or the archive.
+                if not wanted:
+                    continue  # the user put the order away, its parcel with it
+                if away["deleted_at"]:
+                    store.set_deleted(away["id"], False)
+                if away["archived_at"]:
+                    store.set_archived(away["id"], False)
             if not wanted:
                 if [module.name, item.reference] in dismissed or (
                     [module.name, order_of(item.reference)] in dismissed
@@ -534,6 +579,8 @@ def apply(
                 carrier,
                 number,
             )
+            if taker and (parcel is None or parcel["carrier"] != carrier):
+                extra["relayed"] = "1"  # just handed over: the carrier has yet to tell
             if parcel is None:
                 parcel_id = store.add_parcel(shipment["id"], carrier, number, extra)
             else:
@@ -586,13 +633,69 @@ def apply(
                     )
                 if not shared_box:
                     notices += heard
-            elif parcel["last_success_at"] is None:
-                # Handed over, but the carrier has not answered yet: show what
-                # the service knows until it does.
-                store.update_parcel(
-                    parcel_id, status=str(imported.status), description=imported.description
+            elif Status(parcel["status"]) not in FINAL:
+                # Handed over. Until the carrier itself tells of the parcel, the shop's
+                # news stand in. A carrier nobody asks is overtaken by the shop
+                # whenever the shop knows the parcel further along.
+                waiting = parcel["last_success_at"] is None or bool(parcel["extra"].get("relayed"))
+                ahead = _PROGRESS.get(imported.status, 0) > _PROGRESS.get(
+                    Status(parcel["status"]), 0
                 )
+                if waiting or (taker is not None and not taker.asks and ahead):
+                    result = TrackingResult(
+                        status=imported.status,
+                        description=imported.description,
+                        collect=True,  # the shop tells the state, not the carrier's history
+                        told_at=imported.status_time,
+                        eta_from=imported.eta_from,
+                        eta_to=imported.eta_to,
+                        keep_window=imported.eta_from is None,
+                    )
+                    notices += record_result(store, parcel, result, base, zone, now, relayed=True)
     _drop_stale_placeholders(store, module, found)
+    if complete:
+        notices += _mark_gone(store, module, found, base, zone, now)
+    return notices
+
+
+def _mark_gone(
+    store: Store,
+    module: ImporterModule,
+    found: list[ImportedShipment],
+    base: int,
+    zone: Any,
+    now: datetime,
+) -> list[Notice]:
+    """Say so when the service stopped listing an order whose parcel it still brings.
+
+    A cancelled order, or one that grew older than the service looks back, would
+    otherwise keep its last status for good. One answer without it proves little,
+    so the parcel is only called a problem once it has been missing for a day.
+    """
+    listed = {order_of(item.reference) for item in found}
+    notices: list[Notice] = []
+    for shipment in store.list_shipments(False):
+        if shipment["source"] != module.name or order_of(shipment["reference"]) in listed:
+            continue
+        for parcel in shipment["parcels"]:
+            if parcel["carrier"] != module.id or Status(parcel["status"]) in FINAL:
+                continue
+            extra = parcel["extra"]
+            since = parse_iso(extra.get("missing_since"))
+            if since is None:
+                store.set_parcel_extra(
+                    parcel["id"], {**extra, "missing_since": now.isoformat(timespec="seconds")}
+                )
+            elif not extra.get("gone") and now - since >= GONE_AFTER:
+                events = [
+                    TrackingEvent(parse_iso(e["timestamp"]), Status(e["status"]), e["description"])
+                    for e in store.parcel_events(parcel["id"])
+                ]
+                events.append(TrackingEvent(now, Status.PROBLEM, GONE_TEXT))
+                result = TrackingResult(Status.PROBLEM, GONE_TEXT, events=events, keep_window=True)
+                notices += record_result(store, parcel, result, base, zone, now, poll=False)
+                marked = store.get_parcel(parcel["id"])
+                store.set_parcel_extra(parcel["id"], {**marked["extra"], "gone": "1"})
     return notices
 
 
@@ -690,7 +793,7 @@ async def connect(
         settings = store.get_settings()
         settings["carriers"][module.id] = credentials
         store.save_settings(settings)
-        apply(store, registry, module, found)
+        apply(store, registry, module, found, complete=True)
         _set_state(
             store,
             module.id,
@@ -857,7 +960,7 @@ async def run(
                 last_error={"code": "module_error", "detail": describe(error)},
             )
             return []
-        notices = apply(store, registry, module, found)
+        notices = apply(store, registry, module, found, complete=True)
         _set_state(
             store, module.id, last_sync_at=now, last_error=None, blocked=False, found=len(found)
         )

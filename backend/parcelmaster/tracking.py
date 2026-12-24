@@ -277,11 +277,15 @@ def record_result(
     zone: ZoneInfo,
     now: datetime,
     poll: bool = True,
+    relayed: bool = False,
 ) -> list[Notice]:
     """Store what a carrier (or an importing service) reported about a parcel.
 
     With ``poll=False`` the parcel is not scheduled for lookups of its own:
     its status arrives with the next sync of the service that imported it.
+
+    ``relayed`` marks news a shop passes on about a parcel its carrier follows:
+    when the carrier is asked next, and what went wrong asking it, stays as it is.
     """
     tidy(result)
     if result.collect:
@@ -333,6 +337,19 @@ def record_result(
         delay = min(delay, max(MIN_LIVE_MINUTES, result.again_in_minutes))
     if result.hold_minutes and delay:
         delay = result.hold_minutes
+    asking: dict[str, Any] = {}
+    if not relayed:
+        asking = {
+            "last_error": None,
+            "error_count": 0,
+            "next_check_at": (
+                (now + timedelta(minutes=delay)).isoformat(timespec="seconds")
+                if delay and poll
+                else None
+                if poll
+                else NEVER
+            ),
+        }
     store.update_parcel(
         parcel["id"],
         status=str(status),
@@ -351,15 +368,7 @@ def record_result(
         ),
         last_checked_at=now_iso,
         last_success_at=now_iso,
-        last_error=None,
-        error_count=0,
-        next_check_at=(
-            (now + timedelta(minutes=delay)).isoformat(timespec="seconds")
-            if delay and poll
-            else None
-            if poll
-            else NEVER
-        ),
+        **asking,
     )
     store.replace_events(parcel["id"], events)
 
@@ -397,6 +406,11 @@ def record_result(
         extra.pop("near", None)  # it drove on
     if result.collect:
         extra["told"] = _told(result)
+    # Whose word this was: the shop's stands in until the carrier itself tells.
+    if relayed:
+        extra["relayed"] = "1"
+    else:
+        extra.pop("relayed", None)
     if extra != parcel["extra"]:
         store.set_parcel_extra(parcel["id"], extra)
 

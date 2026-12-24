@@ -213,6 +213,7 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"running late", "late"),
         (r"delayed", "delayed"),
         (r"delivery attempted", "attempted"),
+        (r"no longer listed, perhaps cancelled", "gone"),
         (r"ready for (?:pick-?up|collection)", "pickup"),
         (r"refunded", "refunded"),
         (r"return (?:complete|received)", "return_complete"),

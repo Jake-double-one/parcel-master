@@ -40,7 +40,8 @@
     "left_amazon": "Paket hat das Amazon-Lager verlassen",
     "left_seller": "Paket hat den Verkäufer verlassen und ist auf dem Weg zum Paketdienst",
     "handed_over": "Paket wurde persönlich übergeben",
-    "left_somewhere": "Paket wurde abgelegt"
+    "left_somewhere": "Paket wurde abgelegt",
+    "gone": "Wird nicht mehr aufgeführt, vielleicht storniert"
   },
   "word": {
     "today": "heute",

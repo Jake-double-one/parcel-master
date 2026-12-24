@@ -1,7 +1,7 @@
 import asyncio
 import dataclasses
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -15,6 +15,7 @@ from parcelmaster.carriers.base import (
     ImportedParcel,
     ImportedShipment,
     ImporterModule,
+    TrackingResult,
 )
 from parcelmaster.carriers.de.amazon import (
     MODULE as AMAZON,
@@ -28,7 +29,7 @@ from parcelmaster.carriers.de.amazon import (
 from parcelmaster.carriers.registry import Registry
 from parcelmaster.db import Store
 from parcelmaster.status import Status
-from parcelmaster.tracking import NEVER
+from parcelmaster.tracking import NEVER, record_result, timezone
 
 #: The zone the settings start with: times without a zone are read in it.
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -1345,3 +1346,180 @@ def test_the_carrier_the_user_chose_keeps_the_parcel(world):
     left = parcel_of(store)
     assert (left["carrier"], left["status"]) == ("test.shop", "in_transit")
     assert "choose_carrier" not in left["extra"]
+
+
+class Silent(CarrierModule):
+    """A carrier nobody can ask, like DPD: its news come from a companion script only."""
+
+    id = "test.silent"
+    name = "Silent"
+    patterns = (re.compile(r"SI\d{6}"),)
+    asks = False
+
+    def tracking_url(self, tracking_number, extra, language):
+        return f"https://silent.example/{tracking_number}"
+
+
+def quiet_world(world):
+    """The world with a carrier in it that is never asked."""
+    store, _, shop, tmp_path = world
+    return store, Registry([shop, Post(), Silent()], {}), shop, tmp_path
+
+
+def only_parcel(store):
+    [card] = store.list_shipments(False) or store.list_shipments(True)
+    [parcel] = card["parcels"]
+    return parcel
+
+
+def test_the_shop_keeps_telling_of_a_parcel_its_carrier_has_not_told_of_yet(world):
+    world = quiet_world(world)
+    store = world[0]
+    sync(world, order(status=Status.REGISTERED, description="Not yet dispatched"))
+    sent = {"carrier_name": "Silent", "tracking_number": "SI123456"}
+    # Handed over with the shop's next word: told, although the carrier is silent.
+    assert news(sync(world, order(**sent))) == ["in_transit"]
+    parcel = only_parcel(store)
+    assert (parcel["carrier"], parcel["status"]) == ("test.silent", "in_transit")
+    assert parcel["extra"]["relayed"] == "1"
+
+    # The shop goes on: each step reaches the card and is told.
+    notices = sync(
+        world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery", **sent)
+    )
+    assert news(notices) == ["out_for_delivery"]
+    notices = sync(world, order(status=Status.DELIVERED, description="Delivered", **sent))
+    assert news(notices) == ["delivered"]
+    parcel = only_parcel(store)
+    assert parcel["status"] == "delivered" and parcel["delivered_at"]  # so it can be archived
+    assert [e["description"] for e in store.parcel_events(parcel["id"])][-2:] == [
+        "Out for delivery",
+        "Delivered",
+    ]
+
+
+def test_a_carrier_that_told_of_the_parcel_is_only_overtaken_where_the_shop_is_ahead(world):
+    world = quiet_world(world)
+    store = world[0]
+    sent = {"carrier_name": "Silent", "tracking_number": "SI123456"}
+    sync(world, order(**sent))
+    parcel = only_parcel(store)
+    # The carrier's own page told, through its companion script: on the van.
+    told = TrackingResult(Status.OUT_FOR_DELIVERY, "On the van", collect=True)
+    record_result(store, parcel, told, 120, timezone(store.get_settings()), datetime.now(UTC))
+    assert "relayed" not in only_parcel(store)["extra"]
+
+    # The shop lags behind: its "on the way" does not undo what the carrier said.
+    assert sync(world, order(description="On the way", **sent)) == []
+    assert only_parcel(store)["status"] == "out_for_delivery"
+    # Nobody asks this carrier, so the shop's "delivered" is the only word there is.
+    notices = sync(world, order(status=Status.DELIVERED, description="Delivered", **sent))
+    assert news(notices) == ["delivered"]
+    assert only_parcel(store)["status"] == "delivered"
+
+
+def test_a_carrier_that_answers_is_not_overruled_by_the_shop(world):
+    store = world[0]
+    configure_post(store)
+    sent = {"carrier_name": "Post", "tracking_number": "PO123456"}
+    sync(world, order(**sent))
+    parcel = only_parcel(store)
+    due = parcel["next_check_at"]
+    told = TrackingResult(Status.IN_TRANSIT, "Sorted")
+    record_result(store, parcel, told, 120, timezone(store.get_settings()), datetime.now(UTC))
+    asked_next = only_parcel(store)["next_check_at"]
+    assert asked_next != due
+    # The carrier is asked and has answered: the shop's "delivered" waits for its word.
+    assert sync(world, order(status=Status.DELIVERED, description="Delivered", **sent)) == []
+    parcel = only_parcel(store)
+    assert parcel["status"] == "in_transit" and parcel["next_check_at"] == asked_next
+
+
+def test_news_the_shop_passes_on_leave_the_carriers_schedule_alone(world):
+    store = world[0]
+    configure_post(store)
+    sent = {"carrier_name": "Post", "tracking_number": "PO123456"}
+    sync(world, order(**sent))
+    parcel = only_parcel(store)
+    store.update_parcel(parcel["id"], last_error="unavailable", error_count=3)
+    due = only_parcel(store)["next_check_at"]
+    notices = sync(
+        world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery", **sent)
+    )
+    assert news(notices) == ["out_for_delivery"]
+    parcel = only_parcel(store)
+    # When the carrier is asked next, and what went wrong asking it, is its own business.
+    assert (parcel["next_check_at"], parcel["last_error"], parcel["error_count"]) == (
+        due,
+        "unavailable",
+        3,
+    )
+
+
+def test_an_order_the_shop_stops_listing_is_called_gone_after_a_day(world):
+    store = world[0]
+    sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery"))
+    assert sync(world) == []  # one answer without it proves nothing
+    parcel = only_parcel(store)
+    assert parcel["status"] == "out_for_delivery" and parcel["extra"]["missing_since"]
+
+    # Listed again: all is as before.
+    sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery"))
+    assert "missing_since" not in only_parcel(store)["extra"]
+
+    sync(world)
+    parcel = only_parcel(store)
+    long_ago = (datetime.now(UTC) - timedelta(hours=25)).isoformat(timespec="seconds")
+    store.set_parcel_extra(parcel["id"], {**parcel["extra"], "missing_since": long_ago})
+    notices = sync(world)
+    assert news(notices) == ["problem"]
+    parcel = only_parcel(store)
+    assert parcel["status"] == "problem" and parcel["description"] == importer.GONE_TEXT
+    assert sync(world) == []  # said once
+    # The shop then syncs at its usual pace again, not as on a delivery day.
+    own = store.get_settings()["carriers"]["test.shop"]
+    assert importer.pace_minutes(store, world[2], own) == importer.interval_minutes(world[2], own)
+
+    # A parcel that arrived, or that its carrier follows, is none of this.
+    sync(
+        world,
+        order(status=Status.DELIVERED, description="Delivered", status_time=datetime.now(UTC)),
+    )
+    assert sync(world) == [] and only_parcel(store)["status"] == "delivered"
+
+
+def test_an_order_put_away_stays_away_when_its_parcel_gets_a_number(world):
+    store = world[0]
+    waiting = {"status": Status.REGISTERED, "description": "Not yet dispatched"}
+    sync(world, order(**waiting))
+    [card] = store.list_shipments(False)
+    store.set_deleted(card["id"], True)
+    sent = order(status=Status.IN_TRANSIT, carrier_name="Other", tracking_number="XX1")
+    sync(world, sent)
+    assert store.list_shipments(False) == []
+    assert [s["reference"] for s in store.list_trash()] == ["302-1"]
+
+    store.set_deleted(card["id"], False)
+    store.set_archived(card["id"], True)
+    sync(world, sent)
+    assert store.list_shipments(False) == []
+    assert [s["reference"] for s in store.list_shipments(True)] == ["302-1"]
+
+    # Asked for by name, it comes back, and the parcel gets its card.
+    store, registry, shop, _ = world
+    importer.apply(store, registry, shop, [sent], wanted=True)
+    assert [s["reference"] for s in store.list_shipments(False)] == ["302-1#s1"]
+    assert store.list_shipments(True) == []
+
+
+def test_a_parcel_card_removed_for_good_does_not_return_as_a_stand_in(world):
+    store = world[0]
+    sent = order(status=Status.IN_TRANSIT, carrier_name="Other", tracking_number="XX1")
+    sync(world, sent)
+    [card] = store.list_shipments(False)
+    assert card["reference"] == "302-1#s1"
+    importer.dismiss(store, "Shop", card["reference"])
+    store.delete_shipment(card["id"])
+    # Its page could not be read this once: it comes back under the order, without a number.
+    sync(world, order())
+    assert store.list_shipments(False) == []
