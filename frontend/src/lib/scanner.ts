@@ -51,8 +51,24 @@ export async function createDetector(): Promise<Detector> {
 }
 
 export interface Recognised {
+  /** Empty where several carriers could own the number: the user says whose it is. */
   carrier: string;
   tracking_number: string;
+  /** The carriers that could own it, where there is more than one. */
+  among?: string[];
+}
+
+/**
+ * Whose the first number among the matches is. Several carriers may use numbers
+ * of the same shape; none is picked for the user then.
+ */
+export function settle(matches: Recognised[]): Recognised | null {
+  if (!matches.length) return null;
+  const number = matches[0].tracking_number;
+  const owners = [...new Set(matches.filter((m) => m.tracking_number === number).map((m) => m.carrier))];
+  return owners.length === 1
+    ? { carrier: owners[0], tracking_number: number }
+    : { carrier: "", tracking_number: number, among: owners };
 }
 
 /** Letters and digits only: how a code and a tracking number are compared. */
@@ -75,7 +91,7 @@ export async function recognise(text: string): Promise<Recognised | null> {
   if (!matches.length) return null;
   if (/^https?:\/\//i.test(code)) return matches[0];
   const whole = bare(code);
-  return matches.find((match) => bare(match.tracking_number) === whole) ?? null;
+  return settle(matches.filter((match) => bare(match.tracking_number) === whole));
 }
 
 /**

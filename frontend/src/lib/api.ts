@@ -27,12 +27,18 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: "same-origin",
+      // The app's own server never sends one elsewhere. A proxy in front of it
+      // does, to its sign-in: that must be seen, not followed into a dead end.
+      redirect: "manual",
     });
   } catch {
     throw new ApiError(0, "offline");
   }
+  if (response.type === "opaqueredirect") throw new ApiError(401, "signed_out");
   if (response.status === 204) return undefined as T;
-  const data = await response.json().catch(() => null);
+  const data = await response.json().catch(() => undefined);
+  // A page where data was asked for: the sign-in of a proxy, answered with 200.
+  if (response.ok && data === undefined) throw new ApiError(401, "signed_out");
   if (!response.ok) {
     const detail = data?.detail;
     if (detail && typeof detail === "object" && !Array.isArray(detail) && detail.error) {

@@ -1527,6 +1527,9 @@ def test_the_page_and_its_worker_are_asked_for_anew_each_time(tmp_path):
     (site / "assets" / "index-abc.js").write_text("// app")
     with TestClient(create_app(make_config(tmp_path / "data", static_dir=site))) as client:
         assert client.get("/").headers["cache-control"] == "no-cache"
+        # The service worker knows the app's page by this from one a proxy sends.
+        assert client.get("/").headers["x-parcel-master"] == "app"
+        assert "x-parcel-master" not in client.get("/sw.js").headers
         assert client.get("/sw.js").headers["cache-control"] == "no-cache"
         # Files with a hash in their name never change and may be kept.
         assert "cache-control" not in client.get("/assets/index-abc.js").headers
@@ -1536,3 +1539,12 @@ def test_text_that_only_looks_like_a_link_is_not_a_fault_of_the_server(client):
     for text in ("https://[::1", "http://[invalid/x 00340434161094000011", "https://"):
         answer = client.post("/api/detect", json={"text": text})
         assert answer.status_code == 200, text
+
+
+def test_a_carrier_nobody_asks_says_so_with_its_parcels(client):
+    made = client.post(
+        "/api/shipments",
+        json={"parcels": [{"carrier": "de.dpd", "tracking_number": "10000000000001"}]},
+    ).json()
+    assert made["parcels"][0]["asks"] is False  # the app does not wait for an answer
+    assert new_shipment(client, "DEMO0001").json()["parcels"][0]["asks"] is True

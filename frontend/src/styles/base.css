@@ -429,3 +429,8 @@ dialog::backdrop {
     transition: none !important;
   }
 }
+
+/* A link or a long number in a text breaks instead of widening the page. */
+.wrap {
+  overflow-wrap: anywhere;
+}

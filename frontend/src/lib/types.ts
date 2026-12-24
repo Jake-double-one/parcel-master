@@ -20,6 +20,8 @@ export interface TrackingEvent {
 export interface Parcel {
   id: number;
   carrier: string;
+  /** False where nobody can ask the carrier: its news come from a companion script only. */
+  asks: boolean;
   carrier_name: string;
   tracking_number: string;
   extra: Record<string, string>;

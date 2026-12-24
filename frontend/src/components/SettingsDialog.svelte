@@ -1241,13 +1241,13 @@
   }
 
   .hours {
-    flex-wrap: nowrap;
     margin-top: 8px;
   }
 
-  /* Both times share the row, however narrow the phone and wide the clock. */
+  /* Both times share a row where each has room for its clock, AM and PM
+     included; on a narrow phone they stand below each other. */
   .hours .time {
-    flex: 1 1 0;
+    flex: 1 1 190px;
     min-width: 0;
   }
 

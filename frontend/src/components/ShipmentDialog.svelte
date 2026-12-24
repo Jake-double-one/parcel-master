@@ -2,7 +2,7 @@
   import { onMount, untrack } from "svelte";
   import { api, ApiError } from "../lib/api";
   import { t, tOr } from "../lib/i18n.svelte";
-  import { cameraAvailable, recognise } from "../lib/scanner";
+  import { cameraAvailable, recognise, settle, type Recognised } from "../lib/scanner";
   import type { Carrier, Direction, ParcelDraft, Shipment, ShipmentDraft } from "../lib/types";
   import Scanner from "./Scanner.svelte";
 
@@ -59,11 +59,25 @@
     if (index === null || !parcels[index]) return true;
     const found = await recognise(text);
     if (!found) return false;
-    parcels[index].carrier = found.carrier;
-    parcels[index].tracking_number = found.tracking_number;
-    hints[index] = t("dialog.detected", { carrier: carrierOf(found.carrier)?.name ?? "" });
-    applyDefaults();
+    take(index, found);
     return true;
+  }
+
+  /** Put what was recognised into a parcel's fields and say so. */
+  function take(index: number, found: Recognised) {
+    parcels[index].tracking_number = found.tracking_number;
+    if (found.carrier) {
+      parcels[index].carrier = found.carrier;
+      hints[index] = t("dialog.detected", { carrier: carrierOf(found.carrier)?.name ?? "" });
+    } else {
+      // Several carriers use numbers like this one: nobody is guessed. What the
+      // user already chose stays if it is one of them.
+      const among = found.among ?? [];
+      if (!among.includes(parcels[index].carrier)) parcels[index].carrier = "";
+      const names = among.map((id) => carrierOf(id)?.name ?? id).join(", ");
+      hints[index] = t("dialog.several", { carriers: names });
+    }
+    applyDefaults();
   }
 
   /** Trackers take a tracking number; a connected importer may take an order number. */
@@ -120,16 +134,14 @@
       const { matches } = await api.detect(value);
       // The field may have changed while the server was thinking.
       if (parcels[index]?.tracking_number.trim() !== value) return;
-      if (matches.length) {
-        const [first, ...more] = matches;
-        parcels[index].carrier = first.carrier;
-        parcels[index].tracking_number = first.tracking_number;
-        hints[index] = t("dialog.detected", { carrier: carrierOf(first.carrier)?.name ?? "" });
-        applyDefaults();
+      const first = settle(matches);
+      if (first) {
+        take(index, first);
         // A pasted message can hold several numbers.
-        for (const match of more) {
+        for (const match of matches) {
           if (!parcels.some((p) => p.tracking_number === match.tracking_number)) {
-            parcels.push({ carrier: match.carrier, tracking_number: match.tracking_number, extra: {} });
+            const owner = settle(matches.filter((m) => m.tracking_number === match.tracking_number));
+            parcels.push({ carrier: owner?.carrier ?? "", tracking_number: match.tracking_number, extra: {} });
           }
         }
       } else if (!parcels[index].carrier) {
@@ -148,6 +160,12 @@
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     error = "";
+    // Enter right after typing: the number has not been looked at yet.
+    for (const [index, parcel] of parcels.entries()) {
+      if (parcel.tracking_number.trim() && !parcel.carrier) {
+        await detect(index, parcel.tracking_number);
+      }
+    }
     const draft: ShipmentDraft = {
       title,
       direction,

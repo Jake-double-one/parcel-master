@@ -138,7 +138,8 @@
     "notify": "Benachrichtigung",
     "notify_on": "An",
     "notify_off": "Aus",
-    "notify_hint": "Bei „Aus“ wird der Status weiter abgerufen, aber nichts gemeldet. Die Glocke erinnert trotzdem."
+    "notify_hint": "Bei „Aus“ wird der Status weiter abgerufen, aber nichts gemeldet. Die Glocke erinnert trotzdem.",
+    "several": "Mehrere Paketdienste nutzen solche Nummern: {carriers}. Wähl den richtigen aus."
   },
   "settings": {
     "title": "Einstellungen",
@@ -328,7 +329,8 @@
     "invalid_night_hours": "Gib die Nachtruhe als hh:mm ein.",
     "carrier_off": "Dieser Paketdienst ist ausgeschaltet.",
     "invalid_carrier": "Diesen Paketdienst kannst du hier nicht wählen.",
-    "invalid_settings": "Diese Einstellungen haben eine falsche Form."
+    "invalid_settings": "Diese Einstellungen haben eine falsche Form.",
+    "signed_out": "Die Anmeldung ist abgelaufen. Lade die Seite neu."
   },
   "carrier_error": {
     "not_configured": "Für diesen Paketdienst ist kein Schlüssel eingerichtet.",

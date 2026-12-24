@@ -31,3 +31,21 @@ describe("recognise", () => {
     expect(await recognise("4006381333931")).toBeNull();
   });
 });
+
+describe("settle", () => {
+  it("takes the carrier where only one could own the number", async () => {
+    const { settle } = await import("./scanner");
+    expect(settle([{ carrier: "de.gls", tracking_number: "42031362133" }])).toEqual({
+      carrier: "de.gls",
+      tracking_number: "42031362133",
+    });
+    expect(settle([])).toBeNull();
+  });
+
+  it("picks nobody where several carriers use such numbers", async () => {
+    const { settle } = await import("./scanner");
+    const number = "10000000000001";
+    const found = settle(["de.dhl", "de.dpd", "de.hermes"].map((carrier) => ({ carrier, tracking_number: number })));
+    expect(found).toEqual({ carrier: "", tracking_number: number, among: ["de.dhl", "de.dpd", "de.hermes"] });
+  });
+});

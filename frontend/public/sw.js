@@ -3,8 +3,29 @@
 // A new name empties the old cache, which could hold an error page for good.
 const CACHE = "parcelmaster-shell-v2";
 
+// The app's own page says so in a header. A sign-in page a proxy puts in its
+// place, answered with 200, does not, and must never be kept as the app.
+const ours = (response) => response.ok && !response.redirected && response.headers.has("X-Parcel-Master");
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(["/"])));
+  // The page and the files it names, so that the app starts without the server
+  // from the first visit on, not only from the second.
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(CACHE);
+      const page = await fetch("/");
+      if (!ours(page)) return;
+      await cache.put("/", page.clone());
+      const files = (await page.text()).match(/\/assets\/[^"'\s)]+/g) ?? [];
+      await Promise.all(
+        [...new Set(files)].map((file) =>
+          fetch(file)
+            .then((answer) => (answer.ok ? cache.put(file, answer) : undefined))
+            .catch(() => undefined),
+        ),
+      );
+    })().catch(() => undefined),
+  );
   self.skipWaiting();
 });
 
@@ -24,13 +45,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (request.mode === "navigate") {
-    // Network first and past the browser's own cache, so a new version shows up
-    // at once; the cache is for offline. Only the app's page itself is kept, and
-    // only a good answer: never an error or the page of a sign-in in front of it.
+    // Network first, so a new version shows up at once (the server tells the
+    // browser not to keep the page); the cache is for offline. The request goes
+    // out as the browser made it: a proxy tells a page load from a call for data
+    // by it. Only the app's own page is kept, never an error or a sign-in page.
     event.respondWith(
-      fetch(request, { cache: "no-cache" })
+      fetch(request)
         .then((response) => {
-          if (response.ok && !response.redirected && url.pathname === "/") {
+          if (ours(response) && url.pathname === "/") {
             const copy = response.clone();
             caches.open(CACHE).then((cache) => cache.put("/", copy));
           }

@@ -129,8 +129,12 @@ class Frontend(StaticFiles):
 
     async def get_response(self, path: str, scope: Any) -> Response:
         response = await super().get_response(path, scope)
-        if response.headers.get("content-type", "").startswith("text/html") or path == "sw.js":
+        page = response.headers.get("content-type", "").startswith("text/html")
+        if page or path == "sw.js":
             response.headers["Cache-Control"] = "no-cache"
+        if page:
+            # By this the service worker knows the app's page from one a proxy sends.
+            response.headers["X-Parcel-Master"] = "app"
         return response
 
 
@@ -332,6 +336,8 @@ def create_app(config: Config) -> FastAPI:
             **{key: value for key, value in parcel.items() if key not in hidden},
             # The bell: a reminder shortly before the delivery window opens.
             "remind": bool(parcel.get("remind")),
+            # False where nobody can ask the carrier: no answer is to be waited for.
+            "asks": module.asks if module else True,
             "description": localized(parcel["description"]),
             "events": [
                 {**event, "description": localized(event["description"])}

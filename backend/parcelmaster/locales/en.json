@@ -138,7 +138,8 @@
     "notify": "Notifications",
     "notify_on": "On",
     "notify_off": "Off",
-    "notify_hint": "With “Off” the status is still looked up, but nothing is sent. The bell still reminds you."
+    "notify_hint": "With “Off” the status is still looked up, but nothing is sent. The bell still reminds you.",
+    "several": "Several carriers use numbers like this: {carriers}. Choose the right one."
   },
   "settings": {
     "title": "Settings",
@@ -328,7 +329,8 @@
     "invalid_night_hours": "Enter the night rest as hh:mm.",
     "carrier_off": "This carrier is switched off.",
     "invalid_carrier": "This carrier cannot be chosen here.",
-    "invalid_settings": "These settings have the wrong shape."
+    "invalid_settings": "These settings have the wrong shape.",
+    "signed_out": "You have been signed out. Load the page again."
   },
   "carrier_error": {
     "not_configured": "No key set up for this carrier.",

@@ -95,7 +95,7 @@
   </header>
 
   {#if shipment.note}
-    <p class="note text">{shipment.note}</p>
+    <p class="note text wrap">{shipment.note}</p>
   {/if}
 
   {#if grouped}

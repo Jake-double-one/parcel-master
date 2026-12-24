@@ -95,7 +95,9 @@
   // A suggestion is not asked about until it is taken, so it is not waited for.
   const pending = $derived(
     shipments.some(
-      (s) => !s.suggested && s.parcels.some((p) => !p.last_checked_at && !p.last_error),
+      (s) =>
+        !s.suggested &&
+        s.parcels.some((p) => p.asks && !p.last_checked_at && !p.last_error),
     ),
   );
 
@@ -105,8 +107,26 @@
     toastTimer = setTimeout(() => (toast = null), action ? 8000 : 4000);
   }
 
+  /**
+   * A proxy in front of the app wants the user to sign in again. Only a page
+   * load can lead there, so the page is loaded anew, but not over and over.
+   */
+  function signIn() {
+    const last = Number(sessionStorage.getItem("pm-signin") ?? 0);
+    if (Date.now() - last > 60_000) {
+      sessionStorage.setItem("pm-signin", String(Date.now()));
+      location.reload();
+    } else {
+      notify(tOr("error.signed_out", "Signed out. Load the page again."));
+    }
+  }
+
   function report(caught: unknown) {
     const failure = caught instanceof ApiError ? caught : new ApiError(0, "generic");
+    if (failure.code === "signed_out") {
+      signIn();
+      return;
+    }
     if (failure.status === 401) {
       boot(); // the session ended; show the login again
       return;
@@ -161,12 +181,17 @@
   async function boot() {
     loaded = false;
     try {
-      meta = await api.meta();
-      const codes = meta.languages.map((language) => language.code);
-      await i18n.load(meta.language ?? browserLanguage(codes));
+      const told = await api.meta();
+      const codes = told.languages.map((language) => language.code);
+      await i18n.load(told.language ?? browserLanguage(codes));
+      meta = told; // only now: without its texts the app is not there yet
       if (!meta.login_required) await load();
       unreachable = false;
     } catch (caught) {
+      if (caught instanceof ApiError && caught.code === "signed_out") {
+        signIn();
+        return;
+      }
       // The language files could not be fetched either; say it in plain English,
       // and once: the start is tried again every few seconds.
       if (!unreachable) {
@@ -206,10 +231,11 @@
     // What would look different on the card if the carrier had news.
     const picture = (item: Shipment) =>
       JSON.stringify(item.parcels.map((p) => [p.status, p.description, p.eta_from, p.last_error?.code]));
+    const asked = view;
     try {
       const updated = await api.refresh(shipment.id);
       notify(picture(updated) === picture(shipment) ? t("shipment.refresh_same") : t("shipment.refresh_new"));
-      replace(updated);
+      if (view === asked) replace(updated); // not into a view opened meanwhile
     } catch (caught) {
       report(caught);
     } finally {
@@ -299,6 +325,7 @@
     view = view === wanted ? "open" : wanted;
     query = "";
     loaded = false;
+    shipments = []; // the cards of the view left do not stand under the new heading
     await load();
   }
 
