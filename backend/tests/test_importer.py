@@ -246,7 +246,7 @@ def test_orders_in_one_box_share_one_card_and_speak_once(world):
     sync(world, *three(Status.IN_TRANSIT, "Arriving tomorrow"))
     # Only the oldest order tells the news of the box.
     notices = sync(world, *three(Status.OUT_FOR_DELIVERY, "Out for delivery"))
-    assert len(notices) == 1
+    assert len(news(notices)) == 1
 
     shipments = store.list_shipments(False)
     ids = {s["reference"]: s["id"] for s in shipments}
@@ -1569,9 +1569,45 @@ def test_an_order_the_shop_no_longer_knows_is_called_gone_after_a_day(world, mon
     sync(world, order())
     asked_one_by_one(shop, monkeypatch, {})
     assert sync(world) == [] and only_parcel(store)["extra"]["missing_since"]
+    # Missing again an hour later: still nothing is said, and nothing changes.
+    assert sync(world) == [] and only_parcel(store)["status"] == "in_transit"
+    almost = (datetime.now(UTC) - timedelta(hours=23)).isoformat(timespec="seconds")
+    parcel = only_parcel(store)
+    store.set_parcel_extra(parcel["id"], {**parcel["extra"], "missing_since": almost})
+    assert sync(world) == []
     a_day_later(store)
     assert news(sync(world)) == ["problem"]
     assert only_parcel(store)["description"] == importer.GONE_TEXT
+    assert [e["description"] for e in store.parcel_events(only_parcel(store)["id"])] == [
+        "Arriving tomorrow",
+        importer.GONE_TEXT,
+    ]
+    assert sync(world) == []  # said once
+
+
+def test_a_parcel_its_carrier_follows_or_that_arrived_is_never_called_gone(world, monkeypatch):
+    store, _, shop, _ = world
+    configure_post(store)
+    sync(
+        world,
+        order(carrier_name="Post", tracking_number="PO123456"),
+        order(reference="302-2", status=Status.DELIVERED, description="Delivered"),
+    )
+    asked = asked_one_by_one(shop, monkeypatch, {})
+    assert sync(world) == [] and asked == []  # neither is the shop's to tell of any more
+    assert all(
+        "missing_since" not in p["extra"] for s in store.list_shipments(False) for p in s["parcels"]
+    )
+
+
+def test_an_order_removed_for_good_stays_away(world):
+    store = world[0]
+    sync(world, order())
+    [card] = store.list_shipments(False)
+    importer.dismiss(store, "Shop", card["reference"])
+    store.delete_shipment(card["id"])
+    sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Out for delivery"))
+    assert store.list_shipments(False) == [] and store.list_trash() == []
 
 
 def test_an_answer_that_could_not_be_had_says_nothing_about_an_order(world, monkeypatch):

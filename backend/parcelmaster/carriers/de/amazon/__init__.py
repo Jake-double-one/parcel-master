@@ -96,9 +96,10 @@ _RULES: tuple[tuple[re.Pattern[str], Status], ...] = (
 )
 
 
-def today() -> date:
+def today(now: datetime | None = None) -> date:
     """The day in Germany: Amazon's "today" and "tomorrow" are meant there, not on the server."""
-    return datetime.now(ZoneInfo("Europe/Berlin")).date()
+    berlin = ZoneInfo("Europe/Berlin")
+    return (now.astimezone(berlin) if now else datetime.now(berlin)).date()
 
 
 def _prepare_browser() -> None:

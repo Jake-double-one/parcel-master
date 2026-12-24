@@ -28,6 +28,9 @@ packages = ["parcelmaster"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "asks_a_carrier: the test lets the app reach for a carrier and expects the refusal",
+]
 
 [tool.ruff]
 line-length = 100

@@ -41,10 +41,10 @@ Optional: one userscript for your browser (Tampermonkey or Violentmonkey),
 installed from Settings → Carriers. On the pages of DHL, Hermes, GLS, DPD and Amazon it
 passes on to your Parcel Master what the page shows you, such as the live
 delivery window and the stops left, and adds buttons to take a shipment. It
-asks the carriers nothing itself and sends only to your server. While DHL's
-live view is open, the van's position is passed on too and shown on a small
-map on the card (tiles from OpenStreetMap, loaded by your browser); this can
-be switched off in the DHL settings. The script
+asks the carriers nothing itself and sends only to your server. While the live
+view of DHL, GLS or DPD is open, the van's position is passed on too and shown
+on a small map on the card (tiles from OpenStreetMap, loaded by your browser);
+this can be switched off in that carrier's settings. The script
 manager updates it from your server whenever a new version is there; if your
 server sits behind a login the update check cannot pass, install it again
 from the settings after an update.
@@ -55,8 +55,17 @@ Amazon offers customers no tracking API. The Amazon module therefore signs in
 to amazon.de like a browser and reads the orders of the last 30 days, every
 three hours. Each order with something on its way becomes a shipment. As soon
 as Amazon names carrier and tracking number and that carrier's module is set
-up, the parcel is handed over to it ("Amazon via DHL"); until then it shows
-the status Amazon reports, put into the language you chose.
+up, the parcel is handed over to it ("Amazon via DHL"). Until that carrier
+itself tells of the parcel, the card goes on showing what Amazon reports, put
+into the language you chose where the module knows the sentence. For a carrier
+nobody can ask, such as DPD, Amazon's word also counts later, whenever Amazon
+knows the parcel further along.
+
+An order that is missing from Amazon's list, because it is older than 30 days
+or the list came up short, is asked for by its number and simply goes on. Only
+one Amazon no longer knows at all, most likely cancelled, is shown as a
+problem ("No longer listed, perhaps cancelled") once it has been missing for a
+day.
 
 Things to know:
 
@@ -88,8 +97,10 @@ keys.
 The app runs as user id 10001. A folder of your own mounted at `/data`, instead
 of the named volume, must be writable for that user.
 
-Image tags: `main` follows the main branch and is the one to use for now. A
-release will also carry its version and `latest`; none has been tagged yet.
+Image tags: `main` follows the main branch and is the one to use for now.
+Each build of it is also kept as `sha-<commit>`, to go back to if a new one
+misbehaves. A release will carry its version and `latest`; none has been
+tagged yet.
 Which build runs is in the first line of the log and under Settings → Status,
 e.g. `Parcel Master 0.1.0, build 65c4e1f, companion script 1.11`.
 

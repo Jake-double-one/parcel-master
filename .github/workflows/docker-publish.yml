@@ -1,11 +1,11 @@
 name: Docker Image
 
 # Publishes ghcr.io/<owner>/parcel-master.
-#   :main               -> every push to main
-#   :<version>, :latest -> every tag v<version>
+#   :main, :sha-<commit> -> every push to main
+#   :<version>, :latest  -> every tag v<version> (:latest not for a pre-release like v1.0.0-rc1)
 # A weekly rebuild of main picks up security fixes in the base images; it
 # builds without the cache, or nothing would be fetched anew.
-# Nothing is published unless the tests pass.
+# Nothing is published unless the tests pass and the image built from them starts.
 
 on:
   push:
@@ -52,25 +52,27 @@ jobs:
           flavor: latest=false
           tags: |
             type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,enable=${{ github.ref == 'refs/heads/main' }}
             type=match,pattern=v(.*),group=1
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
 
-      - uses: docker/build-push-action@v6
+      # Built and tried here first: nothing reaches the registry that does not start.
+      - name: Build the image
+        uses: docker/build-push-action@v6
         with:
           context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          load: true
+          tags: parcel-master:candidate
           build-args: |
             PM_BUILD=${{ github.sha }}
-          no-cache: ${{ github.event_name == 'schedule' }}
+          # The weekly run and a run by hand fetch everything anew; a push builds on the cache.
+          no-cache: ${{ github.event_name != 'push' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Check that the image starts its browser
         run: |
-          image="$(echo "${{ steps.meta.outputs.tags }}" | head -n 1)"
-          docker run --rm "$image" python -c "
+          docker run --rm parcel-master:candidate python -c "
           from playwright.sync_api import sync_playwright
           with sync_playwright() as pw:
               browser = pw.chromium.launch()
@@ -80,3 +82,25 @@ jobs:
               browser.close()
           print('browser ok')
           "
+
+      - name: Check that the app starts and answers
+        run: |
+          docker run -d --name candidate -p 8000:8000 parcel-master:candidate
+          for attempt in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8000/api/meta && curl -fsS -o /dev/null http://127.0.0.1:8000/; then
+              echo "app ok"; docker rm -f candidate > /dev/null; exit 0
+            fi
+            sleep 2
+          done
+          docker logs candidate; docker rm -f candidate > /dev/null; exit 1
+
+      - name: Publish the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            PM_BUILD=${{ github.sha }}
+          cache-from: type=gha

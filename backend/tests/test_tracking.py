@@ -208,7 +208,10 @@ def test_messages_are_translated_and_held_during_quiet_hours(world):
     notifier.send = fake_send
     settings = store.get_settings()
     settings["language"] = "de"
-    settings["notifications"]["quiet_hours"] = {"enabled": True, "from": "00:00", "to": "23:59"}
+    # Quiet from two hours ago until in two hours, whatever the time of day is.
+    here = datetime.now(ZoneInfo(settings["timezone"]))
+    around = {key: f"{here + timedelta(hours=by):%H:%M}" for key, by in (("from", -2), ("to", 2))}
+    settings["notifications"]["quiet_hours"] = {"enabled": True, **around}
     store.save_settings(settings)
 
     module.answers = [

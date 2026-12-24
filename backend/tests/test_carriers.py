@@ -864,7 +864,7 @@ def test_dpd_live_view_brings_window_stops_and_the_van():
     odd = [
         {"from": "bald", "to": "später"},
         {"from": window["to"], "to": window["from"]},  # ends before it begins
-        {"from": "2031-01-01T10:00", "to": "2031-01-01T11:00"},  # years away
+        {"from": f"{today.year + 4}-01-01T10:00", "to": f"{today.year + 4}-01-01T11:00"},  # far off
         {"from": window["from"] + "+01:00", "to": window["to"] + "+01:00"},
         "13:54-14:54",
     ]
@@ -1036,6 +1036,9 @@ def test_amazon_takes_today_from_germany_and_reads_only_real_hours():
 
     from parcelmaster.carriers.de import amazon
 
+    # Half past midnight in Germany is still the day before on a server in UTC.
+    late = datetime(2026, 12, 23, 23, 30, tzinfo=ZoneInfo("UTC"))
+    assert late.date().day == 23 and amazon.today(late).day == 24
     assert amazon.today() == datetime.now(ZoneInfo("Europe/Berlin")).date()
     assert amazon.hours_in_headline("Heute 15:45 - 17:45") == ((15, 45), (17, 45))
     assert amazon.hours_in_headline("Heute 15:75 - 17:99") is None

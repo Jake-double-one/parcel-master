@@ -38,17 +38,27 @@ def new_shipment(client, *numbers, **fields):
 
 
 @pytest.fixture(autouse=True)
-def no_way_out(monkeypatch):
-    """No test reaches a carrier: a request that is not answered by a stand-in fails at once."""
+def no_way_out(monkeypatch, request):
+    """No test reaches a carrier: a request no stand-in answers is refused at once.
 
-    def refuse(self, request):
-        raise httpx.ConnectError("tests do not reach the network", request=request)
+    The app takes such a refusal for a carrier that is away and carries on, so
+    the test would pass all the same. That is why a test in which it happens
+    fails afterwards, unless it says with ``asks_a_carrier`` that it means to.
+    """
+    refused: list[str] = []
 
-    async def refuse_async(self, request):
-        refuse(self, request)
+    def refuse(self, asked):
+        refused.append(str(asked.url))
+        raise httpx.ConnectError("tests do not reach the network", request=asked)
+
+    async def refuse_async(self, asked):
+        refuse(self, asked)
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", refuse_async)
+    yield
+    if refused and not request.node.get_closest_marker("asks_a_carrier"):
+        pytest.fail(f"the test reached for the network: {sorted(set(refused))}")
 
 
 @pytest.fixture(autouse=True)

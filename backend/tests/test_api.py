@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from parcelmaster.app import SECRET_MASK, create_app
@@ -238,6 +239,7 @@ def test_login_is_throttled(tmp_path):
         assert blocked.status_code == 429
 
 
+@pytest.mark.asks_a_carrier
 def test_demo_mode_is_isolated_from_real_data(tmp_path):
     config = make_config(tmp_path, password="hunter2", demo=True, demo_carrier=False)
     app = create_app(config)
@@ -658,6 +660,7 @@ def test_carrier_health_says_how_the_last_lookup_went_and_which_way_it_asks(clie
     )
 
 
+@pytest.mark.asks_a_carrier
 def test_companion_script_is_made_out_to_this_server_and_its_news_are_applied(client):
     dhl = next(c for c in client.get("/api/carriers").json() if c["id"] == "de.dhl")
     assert dhl["companion"] == "/api/companion/de.dhl.user.js"
@@ -1476,8 +1479,8 @@ def test_what_a_companion_script_sends_never_breaks_the_server(client):
                     {
                         "barcode": "H1000730000826301046",
                         "parcelProgress": [
-                            {"timestamp": "0001-01-01T00:00:00", "historyText": "x" * 5000},
-                            {"timestamp": "2026-11-24T08:00:00Z", "historyText": "y"},
+                            {"timestamp": "0001-01-01T00:00:00", "historyText": "y"},
+                            {"timestamp": "2026-11-24T08:00:00Z", "historyText": "x" * 5000},
                         ],
                     }
                 ]
@@ -1513,10 +1516,28 @@ def test_what_a_companion_script_sends_never_breaks_the_server(client):
     }
     for module, payloads in odd.items():
         for payload in payloads:
-            answer = client.post(f"/api/companion/{module}", json={"payload": payload})
-            assert answer.status_code in (200, 422), (module, answer.status_code)
-    for card in client.get("/api/shipments").json():
-        assert all(len(p["description"]) <= 300 for p in card["parcels"])
+            body = {"payload": payload, "take": ["H1000730000826301046"]}
+            answer = client.post(f"/api/companion/{module}", json=body)
+            assert answer.status_code == 200, (module, answer.status_code)
+    told = {
+        p["tracking_number"]: p["description"]
+        for card in client.get("/api/shipments").json()
+        for p in card["parcels"]
+    }
+    assert told["H1000730000826301046"] == "x" * 300  # the long text, cut
+
+
+def test_a_module_that_stumbles_over_a_payload_turns_it_away(client, monkeypatch, caplog):
+    module = client.app.state.pm.registry.get("de.dpd")
+
+    def stumble(payload):
+        raise ValueError("secret 12345")
+
+    monkeypatch.setattr(module, "take_from_companion", stumble)
+    answer = client.post("/api/companion/de.dpd", json={"payload": {"parcels": []}})
+    assert answer.status_code == 422
+    assert answer.json()["detail"]["error"] == "invalid_payload"
+    assert "ValueError" in caplog.text and "secret" not in caplog.text
 
 
 def test_the_page_and_its_worker_are_asked_for_anew_each_time(tmp_path):
