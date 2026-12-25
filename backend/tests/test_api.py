@@ -1713,3 +1713,8 @@ def test_the_demo_does_not_lock_itself_out_however_often_it_is_looked_at(tmp_pat
         for _ in range(6):
             card = client.post(f"/api/shipments/{card['id']}/refresh").json()
         assert card["parcels"][0]["last_error"] is None
+
+
+def test_the_list_of_carriers_says_which_of_them_nobody_asks(client):
+    asks = {carrier["id"]: carrier["asks"] for carrier in client.get("/api/carriers").json()}
+    assert asks["de.dpd"] is False and asks["de.dhl"] is True

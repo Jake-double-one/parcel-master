@@ -125,6 +125,8 @@ export interface Carrier {
   country: string;
   /** "tracker": added by number. "importer": finds its shipments itself. */
   kind: "tracker" | "importer";
+  /** False where nobody can ask the carrier: its news come with the companion script. */
+  asks?: boolean;
   sync: SyncState | null;
   /** An importer whose orders can also be added one by one, by their number. */
   by_reference: boolean;

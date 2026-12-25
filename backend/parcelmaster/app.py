@@ -696,6 +696,7 @@ def create_app(config: Config) -> FastAPI:
                     "health": health(ctx, module, parcels),
                     # Off: nothing is asked, suggested or handed over to this carrier.
                     "enabled": switched_on(own),
+                    "asks": module.asks,
                     "open_parcels": sum(1 for p in parcels if p["carrier"] == module.id),
                     "last_checked_at": max(
                         (

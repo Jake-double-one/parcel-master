@@ -431,6 +431,12 @@ dialog::backdrop {
 }
 
 /* A link or a long number in a text breaks instead of widening the page. */
-.wrap {
+.breaks {
   overflow-wrap: anywhere;
+}
+
+/* The card a notification led to, for a moment. */
+.card.pointed {
+  outline: 2px solid var(--dusk);
+  outline-offset: 3px;
 }

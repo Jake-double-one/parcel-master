@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import Login from "./components/Login.svelte";
   import SettingsDialog from "./components/SettingsDialog.svelte";
   import ShipmentCard from "./components/ShipmentCard.svelte";
@@ -226,6 +226,12 @@
   }
 
   async function refresh(shipment: Shipment) {
+    const open = shipment.parcels.filter((p) => !["delivered", "returned"].includes(p.status));
+    if (open.length && open.every((p) => !p.asks)) {
+      // Nobody can be asked about these; saying "checked" would not be true.
+      notify(t("shipment.refresh_nobody"));
+      return;
+    }
     busy.push(shipment.id);
     refreshing.push(shipment.id);
     // What would look different on the card if the carrier had news.
@@ -338,14 +344,53 @@
     await boot();
   }
 
+  // What the app was opened for, kept until the user is in: a sign-in in between
+  // does not lose the text shared into it or the wish to add a shipment.
+  let errand: { add: boolean; shared: string; shipment: number } | null = null;
+
+  function takeUp() {
+    if (!errand || !meta || meta.login_required) return;
+    const { add, shared, shipment } = errand;
+    errand = null;
+    if (shared || add) editing = { shipment: null, prefill: shared };
+    else if (shipment) point(shipment);
+  }
+
+  async function enter() {
+    await boot();
+    takeUp();
+  }
+
+  /** The shipment a notification was about: brought into view, in the archive if it is there. */
+  async function point(id: number) {
+    const find = () => document.getElementById(`shipment-${id}`);
+    if (!find() && view !== "archive") {
+      // Not among the open ones, so it has arrived and been filed.
+      const filed = await api.shipments("archive").catch(() => []);
+      if (filed.some((s) => s.id === id)) await show("archive");
+    }
+    await tick();
+    const card = find();
+    if (!card) return;
+    card.scrollIntoView({ block: "center", behavior: "smooth" });
+    card.classList.add("pointed");
+    setTimeout(() => card.classList.remove("pointed"), 3000);
+  }
+
   onMount(() => {
-    boot().then(() => {
-      const add = wantsAdd();
-      const shared = sharedText();
-      if ((shared || add) && meta && !meta.login_required) {
-        editing = { shipment: null, prefill: shared };
+    const params = new URLSearchParams(location.search);
+    const shipment = Number(params.get("shipment")) || 0;
+    errand = { add: wantsAdd(), shared: sharedText(), shipment };
+    if (shipment) history.replaceState(null, "", location.pathname);
+    boot().then(takeUp);
+    // A notification tapped while the app is open: its service worker says which shipment.
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "show-shipment" && Number(event.data.id)) {
+        errand = { add: false, shared: "", shipment: Number(event.data.id) };
+        load().then(takeUp);
       }
-    });
+    };
+    navigator.serviceWorker?.addEventListener("message", onMessage);
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
       now = new Date();
@@ -357,6 +402,7 @@
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       window.removeEventListener("scroll", onScroll);
+      navigator.serviceWorker?.removeEventListener("message", onMessage);
       document.removeEventListener("visibilitychange", onVisible);
       clearTimeout(pollTimer);
     };
@@ -404,7 +450,7 @@
         <h1>{t("app.name")}</h1>
         <p class="muted">{t("app.tagline")}</p>
       </div>
-      <Login demoAvailable={meta.demo_available} ondone={boot} />
+      <Login demoAvailable={meta.demo_available} ondone={enter} />
     </div>
   {:else}
     {#if !showArchive}

@@ -95,6 +95,7 @@ self.addEventListener("push", (event) => {
       // Android shows the badge as a mask: only its shape counts, so it is white on clear.
       badge: "/badge-96.png",
       tag: message.shipment_id ? `shipment-${message.shipment_id}` : undefined,
+      data: { shipment_id: message.shipment_id || null },
       // News of the same shipment takes the place of the last one, and is heard.
       renotify: Boolean(message.shipment_id),
     }),
@@ -105,8 +106,12 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+      // A tap leads to the shipment the news is about, in the app if it is open.
+      const id = event.notification.data && event.notification.data.shipment_id;
       const existing = windows.find((client) => "focus" in client);
-      return existing ? existing.focus() : self.clients.openWindow("/");
+      if (!existing) return self.clients.openWindow(id ? `/?shipment=${id}` : "/");
+      if (id) existing.postMessage({ type: "show-shipment", id });
+      return existing.focus();
     }),
   );
 });

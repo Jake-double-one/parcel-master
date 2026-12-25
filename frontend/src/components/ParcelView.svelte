@@ -18,18 +18,30 @@
   // One panel at a time, so opening one never pushes the other button around.
   let panel = $state<"contents" | "history" | null>(null);
 
-  // The bell answers at once; the next load of the list confirms it.
+  // The bell answers at once. What the server says next counts again, so a bell
+  // set elsewhere, or one the server did not take, shows as it really is.
   let bell = $state<boolean | null>(null);
+  let answered = true; // no request for the bell is on its way
   const remind = $derived(bell ?? parcel.remind);
   const ongoing = $derived(!["delivered", "returned", "ready_for_pickup"].includes(parcel.status));
+
+  $effect(() => {
+    void parcel; // fresh from the server
+    if (answered) bell = null;
+    chose = false;
+    failed = false;
+  });
 
   async function toggleBell() {
     const wanted = !remind;
     bell = wanted;
+    answered = false;
     try {
       await api.remind(parcel.id, wanted);
     } catch {
-      bell = !wanted;
+      bell = null;
+    } finally {
+      answered = true;
     }
   }
 
@@ -50,12 +62,16 @@
   // Whose parcel it is, where the shop does not say: asked until answered.
   let choosing = $state(false);
   let chose = $state(false);
+  let failed = $state(false);
 
   async function choose(carrier: string) {
     choosing = true;
+    failed = false;
     try {
       await api.chooseCarrier(parcel.id, carrier);
       chose = true; // the next load of the list shows the parcel at its carrier
+    } catch {
+      failed = true; // the question stays, to be answered again
     } finally {
       choosing = false;
     }
@@ -180,6 +196,9 @@
           {t("shipment.keep_with", { service: parcel.site_name })}
         </button>
       </span>
+      {#if failed}
+        <span class="micro" role="alert">{t("error.generic")}</span>
+      {/if}
     </div>
   {/if}
   {#if errorText}

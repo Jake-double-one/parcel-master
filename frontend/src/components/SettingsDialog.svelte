@@ -684,6 +684,9 @@
               {/if}
             {/if}
           {:else}
+            {#if carrier.asks === false}
+              <p class="note sync">{t("settings.asks_nobody")}</p>
+            {:else}
             <!-- Its parcels are asked about on their own; this is for the impatient moment. -->
             <div class="row sync">
               <button
@@ -709,6 +712,7 @@
                 {t("settings.asked_never", { count: carrier.open_parcels })}
               {/if}
             </p>
+            {/if}
             {#each carrier.settings_fields as field}
               <label class="field">
                 <span class="eyebrow">{t(`carrier.${carrier.id}.settings.${field.key}.label`)} <Help text={tOr(`carrier.${carrier.id}.settings.${field.key}.help`, "")} /></span>
