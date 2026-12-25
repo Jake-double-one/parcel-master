@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from parcelmaster.carriers import wording
 from parcelmaster.carriers.base import (
     CarrierError,
     CarrierModule,
@@ -95,7 +96,8 @@ def step_status(text: str) -> Status:
     for words, status in _STEPS:
         if words.search(text):
             return Status(status)
-    return Status.IN_TRANSIT
+    # Whatever GLS' own sentences do not cover, English among it.
+    return wording.read(text)
 
 
 def _page_time(value: Any) -> datetime | None:

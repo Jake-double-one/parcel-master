@@ -68,9 +68,27 @@ _MONTHS = {
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 _RULES: tuple[tuple[re.Pattern[str], Status], ...] = (
-    (re.compile(r"\b(return(ed)?|refund(ed)?)\b", re.I), Status.RETURNED),
+    # What did not happen comes first: "could not be delivered" holds the word "delivered".
     (
-        re.compile(r"\b(delivered|handed (directly )?to|left (in|at|with))\b", re.I),
+        re.compile(
+            r"(could|can)(not| not|n't) be delivered|\bnot (be |been )?delivered|undeliverable"
+            r"|unable to deliver|delivery (was )?attempted|will be reattempted|reattempt",
+            re.I,
+        ),
+        Status.PROBLEM,
+    ),
+    # A return on its way or done; not the window for one, nor a parcel back at a depot.
+    (
+        re.compile(r"\brefund(ed)?\b|\breturn(ed)?\b(?! window)(?! to (the |a )?carrier)", re.I),
+        Status.RETURNED,
+    ),
+    # Handed or left to the customer; the carrier taking the parcel is the start.
+    (
+        re.compile(
+            r"\bdelivered\b|\bhanded (directly )?to (?!(the |a )?carrier)"
+            r"|\bleft (in|at|with|near) (?!(the |a )?carrier)",
+            re.I,
+        ),
         Status.DELIVERED,
     ),
     (
@@ -90,7 +108,12 @@ _RULES: tuple[tuple[re.Pattern[str], Status], ...] = (
         Status.REGISTERED,
     ),
     (
-        re.compile(r"arriving|expected|dispatched|shipped|on (the|its) way|in transit", re.I),
+        re.compile(
+            r"arriving|expected|dispatched|shipped|on (the|its) way|in transit"
+            r"|(handed|left|given) (over )?(to|with) (the |a )?carrier"
+            r"|picked up by (the |a )?carrier",
+            re.I,
+        ),
         Status.IN_TRANSIT,
     ),
 )

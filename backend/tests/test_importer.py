@@ -1785,3 +1785,76 @@ def test_signing_in_anew_keeps_what_else_is_set_for_the_account(world):
         "sync_minutes": 60,
         "enabled": False,
     }
+
+
+def test_a_parcel_of_a_carrier_without_a_module_stays_with_the_shop(world):
+    store = world[0]
+    configure_post(store)
+    # Its number looks like Post's, but the shop says who brings it.
+    for name in ("FedEx", "UPS Express", "Shop Logistics"):
+        sync(world, order(reference=f"302-{name}", carrier_name=name, tracking_number="PO123456"))
+        parcel = store.find_order("Shop", f"302-{name}")[0]["parcels"][0]
+        assert parcel["carrier"] == "test.shop", name
+        assert "choose_carrier" not in parcel["extra"]
+    # Named in words no module and no list knows: the number decides, as for no name at all.
+    sync(world, order(reference="302-9", carrier_name="Die Gelben", tracking_number="PO123457"))
+    assert store.find_order("Shop", "302-9")[0]["parcels"][0]["carrier"] == "test.post"
+
+
+def test_a_carrier_that_is_named_but_switched_off_is_not_replaced_by_a_look_alike(world):
+    store, registry, _, _ = world
+
+    class Twin(Post):
+        id = "test.twin"
+        name = "Twin"
+
+    registry._modules["test.twin"] = Twin()
+    settings = store.get_settings()
+    settings["carriers"]["test.post"] = {"api_key": "k", "enabled": False}
+    settings["carriers"]["test.twin"] = {"api_key": "k"}
+    store.save_settings(settings)
+    sync(world, order(carrier_name="Post", tracking_number="PO123456"))
+    assert only_parcel(store)["carrier"] == "test.shop"
+
+
+def shared_link(reference, number="AB1"):
+    parcel = ImportedParcel(
+        key="share:abc", status=Status.IN_TRANSIT, tracking_number=number, url="https://x/y"
+    )
+    return ImportedShipment(reference, f"Amazon {number}", [parcel])
+
+
+def test_a_shared_link_to_an_order_of_ones_own_leaves_that_order_alone(world):
+    store = world[0]
+    mine = order(tracking_number="AB1", description="Arriving tomorrow")
+    sync(world, mine)
+    before = store.list_shipments(False)
+    # With the order in the listing, and without it: the order's own entry tells of it.
+    sync(world, mine, shared_link("302-1"))
+    sync(world, shared_link("302-1"))
+    after = store.list_shipments(False)
+    assert [s["reference"] for s in after] == [s["reference"] for s in before]
+    assert [importer.order_of(s["reference"]) for s in after] == ["302-1"]
+    assert [p["extra"]["import_key"] for p in after[0]["parcels"]] == ["s1"]
+    assert after[0]["title"] == "Kettle"
+
+
+def test_a_shared_link_to_somebody_elses_order_stands_under_its_link(world):
+    store = world[0]
+    sync(world, shared_link("999-7"))
+    assert [s["reference"] for s in store.list_shipments(False)] == ["share:abc"]
+
+
+def test_the_shop_may_take_back_an_arrival_it_told_of_itself(world):
+    world = quiet_world(world)
+    store = world[0]
+    sent = {"carrier_name": "Silent", "tracking_number": "SI123456"}
+    sync(world, order(**sent))
+    assert news(sync(world, order(status=Status.DELIVERED, description="Delivered", **sent))) == [
+        "delivered"
+    ]
+    assert only_parcel(store)["status"] == "delivered"
+    # It was not: the shop says so, and the card follows.
+    back = sync(world, order(status=Status.OUT_FOR_DELIVERY, description="Out again", **sent))
+    assert news(back) == ["out_for_delivery"]
+    assert only_parcel(store)["status"] == "out_for_delivery"

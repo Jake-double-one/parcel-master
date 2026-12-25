@@ -924,3 +924,32 @@ def test_rough_steps_do_not_undo_a_fuller_history_or_a_problem(world):
     notices = record_result(store, store.get_parcel(parcel_id), done, 120, zone, now)
     assert [n.kind for n in notices if n.kind != "step"] == ["delivered"]
     assert len(store.parcel_events(parcel_id)) == 4  # the scans stay, the end is added
+
+
+def test_two_lookups_of_one_parcel_at_once_tell_its_news_once(world, monkeypatch):
+    store, module, registry, _, parcel_id = world
+    monkeypatch.setattr("parcelmaster.tracking.MIN_GAP_SECONDS", 0)
+    module.answers = [TrackingResult(Status.IN_TRANSIT, "On its way")]
+    refresh(store, registry, parcel_id)  # the first answer is no news
+    asked = []
+
+    async def slow(request, http):
+        asked.append(request.tracking_number)
+        await asyncio.sleep(0.05)
+        return TrackingResult(Status.OUT_FOR_DELIVERY, "On the van")
+
+    monkeypatch.setattr(module, "track", slow)
+
+    async def both():
+        async with httpx.AsyncClient() as http:
+            return await asyncio.gather(
+                refresh_parcel(store, registry, http, parcel_id),
+                refresh_parcel(store, registry, http, parcel_id),
+            )
+
+    first, second = asyncio.run(both())
+    assert asked == ["T1"]
+    assert [n.kind for n in first + second if n.kind != "step"] == ["out_for_delivery"]
+    # The way is free again afterwards.
+    refresh(store, registry, parcel_id)
+    assert asked == ["T1", "T1"]

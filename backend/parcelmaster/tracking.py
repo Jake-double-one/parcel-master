@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic
@@ -197,6 +198,8 @@ class Tries:
 
 
 TRIES = Tries()
+#: Parcels a carrier is being asked about right now, by store.
+_ASKING: set[tuple[int, int]] = set()
 
 
 def daily_budget(module: CarrierModule, carrier_settings: dict[str, Any]) -> int | None:
@@ -590,7 +593,6 @@ async def refresh_parcel(
     now = datetime.now(UTC)
     settings = store.get_settings()
     zone = timezone(settings)
-    base = int(settings["polling"]["interval_minutes"])
 
     def fail(
         code: str, detail: str, retry_minutes: float, count_error: bool = True
@@ -632,10 +634,38 @@ async def refresh_parcel(
 
     # Failed tries do not use the budget up, so they get a ceiling of their own:
     # whatever goes wrong, a carrier is never asked more than this often an hour.
-    wait = TRIES.wait_minutes(module.id)
+    # Counted for each store by itself: a demo's lookups are not the owner's.
+    tries = f"{id(store)}/{module.id}"
+    wait = TRIES.wait_minutes(tries)
     if wait:
         return fail("too_many_tries", str(TRIES_PER_HOUR), wait, count_error=False)
-    TRIES.count(module.id)
+    # One lookup of a parcel at a time. A second one, started while the first is
+    # still waiting for its answer, would tell the same news twice.
+    asking = (id(store), parcel_id)
+    if asking in _ASKING:
+        return []
+    TRIES.count(tries)
+    _ASKING.add(asking)
+    try:
+        return await _ask(store, registry, http, parcel, module, carrier_settings, fail)
+    finally:
+        _ASKING.discard(asking)
+
+
+async def _ask(
+    store: Store,
+    registry: Registry,
+    http: httpx.AsyncClient,
+    parcel: dict[str, Any],
+    module: CarrierModule,
+    carrier_settings: dict[str, Any],
+    fail: Callable[..., list[Notice]],
+) -> list[Notice]:
+    """Ask the carrier about one parcel and file its answer."""
+    now = datetime.now(UTC)
+    settings = store.get_settings()
+    zone = timezone(settings)
+    base = int(settings["polling"]["interval_minutes"])
 
     request = TrackRequest(
         tracking_number=parcel["tracking_number"],

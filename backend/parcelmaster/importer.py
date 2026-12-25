@@ -6,6 +6,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import re
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -143,8 +144,23 @@ def shared_links(store: Store, module: ImporterModule) -> tuple[str, ...]:
     )
 
 
+#: Carriers a shop may name for which there is no module here. A parcel of theirs
+#: stays with the shop even where its number looks like one of ours.
+_OTHER_CARRIERS = re.compile(
+    r"\b(fedex|ups|tnt|usps|royal mail|parcelforce|postnl|bpost|post ?nord|la poste|colissimo"
+    r"|chronopost|mondial relay|österreichische post|post at|swiss post|die post|poste italiane"
+    r"|brt|sda|correos|seur|mrw|inpost|packeta|zasilkovna|yodel|evri|dachser|schenker|dsv"
+    r"|kühne|rhenus|hellmann|trans-o-flex|go! express|cainiao|yanwen|4px|sf express|china post"
+    r"|yunexpress|aramex|asendia)\b"
+)
+
+
 def _takers(
-    registry: Registry, name: str | None, number: str, carrier_settings: dict[str, Any]
+    registry: Registry,
+    name: str | None,
+    number: str,
+    carrier_settings: dict[str, Any],
+    own: str = "",
 ) -> tuple[list[CarrierModule], list[CarrierModule]]:
     """The trackers in use that the service names, and those whose numbers look like this."""
     trackers = [
@@ -154,6 +170,13 @@ def _takers(
     ]
     wanted = (name or "").casefold()
     by_name = [m for m in trackers if wanted and m.name.casefold() in wanted]
+    if wanted and not by_name:
+        # The service names who brings the parcel, and it is nobody that can take
+        # it here: itself, a carrier without a module, or one that is switched off
+        # or not set up. Then nobody takes it for the look of its number.
+        known = [m for m in registry.all() if m.kind == "tracker" and m.name.casefold() in wanted]
+        if known or (own and own.casefold() in wanted) or _OTHER_CARRIERS.search(wanted):
+            return [], []
     return by_name, [m for m in trackers if m.matches(number)]
 
 
@@ -163,12 +186,14 @@ def carrier_for(
     number: str,
     carrier_settings: dict[str, Any],
     guess: str | None = None,
+    own: str = "",
 ) -> CarrierModule | None:
     """The tracker module that can take over this parcel, if one is set up.
 
-    ``guess`` is the carrier the user chose where several could have issued the number.
+    ``guess`` is the carrier the user chose where several could have issued the
+    number; ``own`` is the name of the service itself, which may bring the parcel.
     """
-    by_name, by_number = _takers(registry, name, number, carrier_settings)
+    by_name, by_number = _takers(registry, name, number, carrier_settings, own)
     guessed = [m for m in by_number if m.id == guess]
     candidates = by_name or guessed or (by_number if len(by_number) == 1 else [])
     for module in candidates:
@@ -312,6 +337,36 @@ def _put_away(store: Store, module: ImporterModule, item: ImportedShipment) -> d
     return order if held else None
 
 
+def _shared_apart(
+    store: Store, module: ImporterModule, found: list[ImportedShipment]
+) -> list[ImportedShipment]:
+    """Keep a delivery that is only known through a shared link out of an order's card.
+
+    Its page may name the order it belongs to. If the account knows that order,
+    the order's own entry tells of the parcel and the shared one is left out;
+    else it stands alone under its link. It is never laid over the order, whose
+    parcels it would push out.
+    """
+    orders = {
+        item.reference for item in found if not all(p.key.startswith(SHARED) for p in item.parcels)
+    }
+    result = []
+    for item in found:
+        keys = [parcel.key for parcel in item.parcels]
+        by_link = bool(keys) and all(key.startswith(SHARED) for key in keys)
+        if by_link and not item.reference.startswith(SHARED):
+            filed = [s for s in store.find_order(module.name, item.reference) if s["parcels"]]
+            ours = [
+                s for s in filed if any(not p["extra"].get("import_key", "").startswith(SHARED)
+                                        for p in s["parcels"])
+            ]  # fmt: skip
+            if item.reference in orders or ours:
+                continue
+            item = dataclasses.replace(item, reference=keys[0])
+        result.append(item)
+    return result
+
+
 def _without_own_cards(
     store: Store, module: ImporterModule, items: list[ImportedShipment], wanted: bool = False
 ) -> list[ImportedShipment]:
@@ -405,6 +460,7 @@ def apply(
     # Orders that arrived within the days they would stay in the overview anyway.
     recent_days = int(settings["polling"]["auto_archive_days"]) or DEFAULT_RECENT_DAYS
 
+    found = _shared_apart(store, module, found)
     for item in _without_own_cards(store, module, split_orders(found), wanted):
         # The same parcel may be heard of twice: in the account's order and through a
         # link shared for it. The order is the fuller entry and wins either way.
@@ -497,6 +553,7 @@ def apply(
                     imported.tracking_number,
                     settings["carriers"],
                     chosen,
+                    module.name,
                 )
                 if imported.tracking_number
                 else None
@@ -526,7 +583,11 @@ def apply(
                 and imported.status not in FINAL
             ):
                 named, possible = _takers(
-                    registry, imported.carrier_name, imported.tracking_number, settings["carriers"]
+                    registry,
+                    imported.carrier_name,
+                    imported.tracking_number,
+                    settings["carriers"],
+                    module.name,
                 )
                 if not named and len(possible) > 1:
                     choices = possible
@@ -644,8 +705,9 @@ def apply(
                     )
                 if not shared_box:
                     notices += heard
-            elif Status(parcel["status"]) not in FINAL:
-                # Handed over. Until the carrier itself tells of the parcel, the shop's
+            elif Status(parcel["status"]) not in FINAL or parcel["extra"].get("relayed"):
+                # Handed over. (An end the shop itself told of it may take back.)
+                # Until the carrier itself tells of the parcel, the shop's
                 # news stand in. A carrier nobody asks is overtaken by the shop
                 # whenever the shop knows the parcel further along.
                 waiting = parcel["last_success_at"] is None or bool(parcel["extra"].get("relayed"))

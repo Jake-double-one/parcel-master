@@ -1569,3 +1569,44 @@ def test_a_carrier_nobody_asks_says_so_with_its_parcels(client):
     ).json()
     assert made["parcels"][0]["asks"] is False  # the app does not wait for an answer
     assert new_shipment(client, "DEMO0001").json()["parcels"][0]["asks"] is True
+
+
+def test_a_body_larger_than_anything_the_app_is_sent_is_turned_away(client):
+    big = "x" * (2 * 1024 * 1024 + 1)
+    answer = client.post("/api/detect", json={"text": big})
+    assert answer.status_code == 413 and answer.json()["detail"]["error"] == "too_large"
+    # A backup may be larger than a page.
+    backup = {"format": "parcelmaster", "shipments": [], "padding": big}
+    assert client.post("/api/import", json=backup).status_code == 200
+    # Without a length nobody can tell beforehand.
+    headers = {"transfer-encoding": "chunked", "content-type": "application/json"}
+    answer = client.post("/api/detect", content=iter([b'{"text": "x"}']), headers=headers)
+    assert answer.status_code == 411
+
+
+def test_numbers_without_end_in_the_settings_fall_back_to_the_default(client):
+    settings = client.get("/api/settings").json()
+    settings["polling"]["interval_minutes"] = float("inf")
+    body = json.dumps(settings)  # writes Infinity, as a careless client would
+    headers = {"content-type": "application/json"}
+    assert client.put("/api/settings", content=body, headers=headers).status_code in (200, 422)
+    assert isinstance(client.get("/api/settings").json()["polling"]["interval_minutes"], int)
+
+
+def test_login_tries_sent_side_by_side_are_counted_too(tmp_path):
+    import threading
+
+    with TestClient(create_app(make_config(tmp_path, password="hunter2"))) as client:
+        codes = []
+
+        def guess():
+            answer = client.post("/api/auth/login", json={"password": "wrong"})
+            codes.append(answer.status_code)
+
+        threads = [threading.Thread(target=guess) for _ in range(12)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        # No more guesses than the limit allows get an answer about the password.
+        assert codes.count(401) <= 5 and codes.count(429) >= 7

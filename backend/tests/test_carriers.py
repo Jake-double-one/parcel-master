@@ -629,7 +629,13 @@ def test_gls_without_a_parcel_is_not_found():
         ("Das Paket wurde erfolgreich zugestellt.", Status.DELIVERED),  # as GLS words it
         ("Das Paket wurde im PaketShop zugestellt.", Status.READY_FOR_PICKUP),
         ("Das Paket konnte nicht zugestellt werden.", Status.PROBLEM),
-        ("Das Paket wurde verladen und wird heute zugestellt.", Status.IN_TRANSIT),
+        # Not delivered yet, which is what matters; on its way to the door today.
+        ("Das Paket wurde verladen und wird heute zugestellt.", Status.OUT_FOR_DELIVERY),
+        ("Das Paket wurde im Depot sortiert.", Status.IN_TRANSIT),
+        ("The parcel has been delivered.", Status.DELIVERED),
+        ("The parcel could not be delivered.", Status.PROBLEM),
+        ("The parcel is out for delivery.", Status.OUT_FOR_DELIVERY),
+        ("The parcel will be returned to the sender if it is not collected.", Status.IN_TRANSIT),
     ],
 )
 def test_gls_sentences_of_the_page(text, status):
@@ -1114,3 +1120,50 @@ def test_amazon_reads_no_hours_from_a_time_that_is_none():
 
     assert amazon.parse_hours("Arriving today 3:45 pm - 5:45 pm") == ((15, 45), (17, 45))
     assert amazon.parse_hours("Arriving today 3:75 pm - 5:99 pm") is None
+
+
+@pytest.mark.parametrize(
+    "text, status",
+    [
+        ("Delivered today", Status.DELIVERED),
+        ("Handed directly to a resident", Status.DELIVERED),
+        ("Left in the letterbox", Status.DELIVERED),
+        ("Package could not be delivered", Status.PROBLEM),
+        ("Your package was not delivered", Status.PROBLEM),
+        ("Delivery attempted", Status.PROBLEM),
+        ("Package handed to the carrier", Status.IN_TRANSIT),
+        ("Package left with carrier", Status.IN_TRANSIT),
+        ("Arriving tomorrow. Return window closes on 31 January", Status.IN_TRANSIT),
+        ("Returned to carrier facility, delivery will be reattempted", Status.PROBLEM),
+        ("Return complete", Status.RETURNED),
+        ("Refunded", Status.RETURNED),
+        ("Out for delivery", Status.OUT_FOR_DELIVERY),
+    ],
+)
+def test_amazon_reads_what_did_not_happen_as_not_happened(text, status):
+    from parcelmaster.carriers.de import amazon
+
+    assert amazon.parse_status(text) is status
+
+
+@pytest.mark.parametrize(
+    "text, status",
+    [
+        ("Die Sendung wird an den Absender zurückgesandt.", Status.RETURNED),
+        ("Rücksendung an den Absender eingeleitet.", Status.RETURNED),
+        (
+            "Die Sendung liegt zur Abholung bereit. Sie wird zurückgesandt, falls sie nicht"
+            " innerhalb von 7 Tagen abgeholt wird.",
+            Status.READY_FOR_PICKUP,
+        ),
+        (
+            "Zustellung nicht möglich. Erfolgt keine Abholung, wird die Sendung an den Absender"
+            " zurückgesandt.",
+            Status.PROBLEM,
+        ),
+    ],
+)
+def test_dhl_takes_a_warning_of_a_return_for_no_return(text, status):
+    from parcelmaster.carriers.de.dhl import _web_status
+
+    assert _web_status(text, 3, False, False) is status

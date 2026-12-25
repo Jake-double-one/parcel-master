@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from parcelmaster.carriers import wording
 from parcelmaster.carriers.base import (
     CarrierError,
     CarrierModule,
@@ -86,7 +87,7 @@ def _status(node: dict[str, Any]) -> Status:
     coarse = _STATUS_CODES.get(str(node.get("statusCode") or "").lower(), Status.UNKNOWN)
     if coarse is Status.DELIVERED:
         return coarse
-    if _RETURNED.search(text):
+    if _going_back(text):
         return Status.RETURNED
     if _READY_FOR_PICKUP.search(text):
         return Status.READY_FOR_PICKUP
@@ -243,10 +244,18 @@ def _web_time(value: Any, end_of_day: bool = False) -> datetime | None:
     return _parse_time(value)
 
 
+def _going_back(text: str) -> bool:
+    """Whether a text tells of a return under way, not of one that may come."""
+    return any(
+        _RETURNED.search(part) and not wording.conditional(part)
+        for part in re.split(r"(?<=[.!?;])\s+", text)
+    )
+
+
 def _web_status(text: str, progress: Any, delivered: bool, returning: bool) -> Status:
     if delivered:
         return Status.DELIVERED
-    if returning or _RETURNED.search(text):
+    if returning or _going_back(text):
         return Status.RETURNED
     if _READY_FOR_PICKUP.search(text):
         return Status.READY_FOR_PICKUP

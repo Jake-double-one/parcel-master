@@ -18,7 +18,8 @@ _I = re.I
 
 #: A sentence about what may happen: nothing in it has happened yet.
 _CONDITIONAL = re.compile(
-    r"\b(falls|wenn|sofern|sollten wir|if|unless|in case)\b|^wird es nicht|^sollte\b"
+    r"\b(falls|wenn|sofern|sollten wir|andernfalls|ansonsten|if|unless|in case|otherwise)\b"
+    r"|^wird es nicht|^sollte\b|^erfolgt kein"
     r"|nach \d+ (tagen|werktagen) erfolgt|within \d+ days",
     _I,
 )
@@ -89,7 +90,7 @@ _DELIVERED = re.compile(
 _OUT_FOR_DELIVERY = re.compile(
     r"in (der )?zustellung|zustellfahrzeug|zustelltour"
     r"|\bwird\b[^.]{0,60}\bheute\b[^.]{0,60}\b(zugestellt|übergeben)\b"
-    r"|\bwird ihnen\b[^.]{0,40}\bübergeben\b|gleich bei ihnen"
+    r"|\bwird ihnen\b[^.]{0,40}\bübergeben\b|gleich bei ihnen|im laufe des tages"
     r"|out for delivery|on the delivery vehicle|will be delivered today",
     _I,
 )
@@ -115,6 +116,11 @@ _RANK = (
     Status.OUT_FOR_DELIVERY,
     Status.REGISTERED,
 )
+
+
+def conditional(sentence: str) -> bool:
+    """Whether a sentence tells of what may happen, not of what did."""
+    return bool(_CONDITIONAL.search(sentence))
 
 
 def _one(sentence: str) -> object | None:

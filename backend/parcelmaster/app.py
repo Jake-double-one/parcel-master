@@ -95,6 +95,10 @@ class Ctx:
         return switched_on(self.store.get_settings()["carriers"].get(module.id, {}))
 
 
+#: The largest body a request may carry; a page a companion script passes on is the biggest.
+MAX_BODY_BYTES = 2 * 1024 * 1024
+#: A backup of everything may be larger.
+MAX_BACKUP_BYTES = 50 * 1024 * 1024
 #: The longest name a shipment may carry.
 TITLE_MAX = 500
 
@@ -236,6 +240,22 @@ def create_app(config: Config) -> FastAPI:
             and not same_origin(request)
         ):
             return JSONResponse({"detail": {"error": "cross_origin"}}, status_code=403)
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def not_too_much(request: Request, call_next):
+        """Turn away bodies larger than anything the app is ever sent.
+
+        The body is read before anyone is asked who they are, so without a limit
+        a stranger could make the server hold whatever they send.
+        """
+        if request.method in ("POST", "PUT", "PATCH"):
+            limit = MAX_BACKUP_BYTES if request.url.path == "/api/import" else MAX_BODY_BYTES
+            length = request.headers.get("content-length", "")
+            if not length.isdigit():
+                return JSONResponse({"detail": {"error": "length_required"}}, status_code=411)
+            if int(length) > limit:
+                return JSONResponse({"detail": {"error": "too_large"}}, status_code=413)
         return await call_next(request)
 
     # -- who is asking ----------------------------------------------------
@@ -510,6 +530,10 @@ def create_app(config: Config) -> FastAPI:
         if state.throttle.blocked(client):
             raise fail(429, "too_many_attempts")
         async with state.login_gate:
+            # Asked again once it is this one's turn: tries sent side by side all
+            # passed the check above before any of them had failed.
+            if state.throttle.blocked(client):
+                raise fail(429, "too_many_attempts")
             await asyncio.sleep(state.throttle.pause())
             right = hmac.compare_digest(password.encode(), state.config.password.encode())
             if not right:
@@ -1133,7 +1157,7 @@ def create_app(config: Config) -> FastAPI:
     def bounded(value: Any, low: int, high: int, default: int) -> int:
         try:
             return max(low, min(high, int(value)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # text, nothing, or infinity
             return default
 
     def daily_window(window: dict[str, Any], error: str) -> dict[str, Any]:
