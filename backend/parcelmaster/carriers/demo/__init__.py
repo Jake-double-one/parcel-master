@@ -53,6 +53,7 @@ _TEXT = {
 
 class DemoCarrier(CarrierModule):
     id = "demo"
+    local = True
     country = ""
     name = "Demo Express"
     patterns = (re.compile(r"DEMO\d{4,}"),)

@@ -99,6 +99,18 @@ class Ctx:
 MAX_BODY_BYTES = 2 * 1024 * 1024
 #: A backup of everything may be larger.
 MAX_BACKUP_BYTES = 50 * 1024 * 1024
+#: The most a backup may bring back, and the most of one shipment.
+MAX_BACKUP_SHIPMENTS = 20_000
+MAX_PARCELS = 100
+MAX_EVENTS = 1000
+MAX_EXTRA_BYTES = 100_000
+#: Parts of a parcel a backup leaves out: row numbers, and when to ask next.
+_NOT_IN_A_BACKUP = ("id", "shipment_id", "position", "next_check_at")
+_SHIPMENT_MOMENTS = ("archived_at", "deleted_at", "suggested_at", "unarchived_at")
+_PARCEL_MOMENTS = (
+    "eta_from", "eta_to", "last_event_at", "delivered_at", "pickup_ready_at", "last_checked_at",
+    "last_success_at", "stale_notified_at", "pickup_reminded_at",
+)  # fmt: skip
 #: The longest name a shipment may carry.
 TITLE_MAX = 500
 
@@ -1369,36 +1381,138 @@ def create_app(config: Config) -> FastAPI:
 
     @app.get("/api/export")
     def export(ctx: Context) -> dict[str, Any]:
-        keep = ("title", "direction", "note", "source", "reference", "archived_at", "created_at")
+        """Every shipment as it stands: overview, suggestions, archive and bin, with history.
+
+        The settings stay out, for the passwords and keys in them; a copy of the
+        data folder is the backup that holds those too.
+        """
         shipments = []
-        for archived in (False, True):
-            for shipment in ctx.store.list_shipments(archived):
-                shipments.append(
-                    {
-                        **{key: shipment[key] for key in keep},
-                        "notify": bool(shipment.get("notify", 1)),
-                        "parcels": [
-                            {
-                                "carrier": p["carrier"],
-                                "tracking_number": p["tracking_number"],
-                                "extra": p["extra"],
-                                "created_at": p["created_at"],
-                            }
-                            for p in shipment["parcels"]
-                        ],
-                    }
-                )
+        for shipment in ctx.store.dump():
+            parcels = [
+                {key: value for key, value in parcel.items() if key not in _NOT_IN_A_BACKUP}
+                for parcel in shipment["parcels"]
+            ]
+            kept = {key: value for key, value in shipment.items() if key != "id"}
+            shipments.append({**kept, "notify": bool(shipment["notify"]), "parcels": parcels})
         return {
             "format": "parcelmaster",
-            "version": 1,
+            "version": 2,
             "exported_at": now_iso(),
             "shipments": shipments,
+            "dismissed": ctx.store.get_value(importer.DISMISSED_KEY) or [],
         }
+
+    def moment(value: Any) -> str | None:
+        return value if parse_safe(value) else None
+
+    def words(value: Any, limit: int) -> str:
+        return value[:limit] if isinstance(value, str) else ""
+
+    def a_status(value: Any) -> str:
+        try:
+            return Status(value).value
+        except ValueError:
+            return Status.UNKNOWN.value
+
+    def from_backup(ctx: Ctx, raw: Any) -> dict[str, Any] | None:
+        """One shipment of a backup, checked piece by piece; None if it cannot be one."""
+        if not isinstance(raw, dict) or not isinstance(raw.get("parcels"), list):
+            return None
+        parcels = []
+        for item in raw["parcels"][:MAX_PARCELS]:
+            if not isinstance(item, dict) or ctx.module(str(item.get("carrier"))) is None:
+                return None
+            number = words(item.get("tracking_number"), 100)
+            extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
+            error = item.get("last_error") if isinstance(item.get("last_error"), dict) else None
+            if len(json.dumps([extra, error])) > MAX_EXTRA_BYTES:
+                return None
+            events = item.get("events") if isinstance(item.get("events"), list) else []
+            status = a_status(item.get("status"))
+            parcels.append(
+                {
+                    "carrier": item["carrier"],
+                    "tracking_number": number,
+                    "extra": {str(k)[:60]: v for k, v in extra.items()},
+                    "status": status,
+                    "description": words(item.get("description"), 500),
+                    "location": words(item.get("location"), 200) or None,
+                    **{key: moment(item.get(key)) for key in _PARCEL_MOMENTS},
+                    "created_at": moment(item.get("created_at")) or now_iso(),
+                    "last_error": error,
+                    "error_count": bounded(item.get("error_count"), 0, 10_000, 0),
+                    "remind": 1 if item.get("remind") else 0,
+                    "reminded_for": words(item.get("reminded_for"), 40) or None,
+                    "events": [
+                        {
+                            "timestamp": moment(event.get("timestamp")),
+                            "status": a_status(event.get("status")),
+                            "description": words(event.get("description"), 500),
+                            "location": words(event.get("location"), 200) or None,
+                        }
+                        for event in events[:MAX_EVENTS]
+                        if isinstance(event, dict)
+                    ],
+                }
+            )
+        direction = raw.get("direction")
+        return {
+            "title": words(raw.get("title"), TITLE_MAX),
+            "direction": direction if direction in ("incoming", "outgoing") else "incoming",
+            "note": words(raw.get("note"), 2000),
+            "source": words(raw.get("source"), 40) or "import",
+            "reference": words(raw.get("reference"), 120),
+            **{key: moment(raw.get(key)) for key in _SHIPMENT_MOMENTS},
+            "notify": 0 if raw.get("notify") in (False, 0) else 1,
+            "created_at": moment(raw.get("created_at")) or now_iso(),
+            "updated_at": moment(raw.get("updated_at")) or now_iso(),
+            "parcels": parcels,
+        }
+
+    def same_shipment(shipment: dict[str, Any]) -> tuple[Any, ...]:
+        """What tells one shipment from another when a backup is read a second time."""
+        numbers = sorted((p["carrier"], p["tracking_number"]) for p in shipment["parcels"])
+        return (shipment["source"], shipment["reference"], shipment["created_at"], *numbers)
+
+    def read_backup(ctx: Ctx, data: dict[str, Any]) -> dict[str, int]:
+        """Put back what a backup holds and is not here yet, as it was."""
+        here = {same_shipment(shipment) for shipment in ctx.store.dump()}
+        imported = skipped = 0
+        for raw in data["shipments"][:MAX_BACKUP_SHIPMENTS]:
+            shipment = from_backup(ctx, raw)
+            followed = shipment is not None and not any(
+                shipment[key] for key in ("archived_at", "deleted_at", "suggested_at")
+            )
+            if (
+                shipment is None
+                or same_shipment(shipment) in here
+                # Followed here already, under whatever name: no second card for it.
+                or followed
+                and any(
+                    ctx.store.find_duplicate(p["carrier"], p["tracking_number"], None)
+                    for p in shipment["parcels"]
+                    if p["tracking_number"]
+                )
+            ):
+                skipped += 1
+                continue
+            ctx.store.restore(shipment)
+            here.add(same_shipment(shipment))
+            imported += 1
+        dismissed = data.get("dismissed") if isinstance(data.get("dismissed"), list) else []
+        for pair in dismissed[: importer.MAX_DISMISSED]:
+            if isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) for x in pair):
+                importer.dismiss(ctx.store, pair[0][:40], pair[1][:120])
+        return {"imported": imported, "skipped": skipped}
 
     @app.post("/api/import")
     async def import_(ctx: Context, data: Annotated[dict[str, Any], Body()]) -> dict[str, int]:
         if data.get("format") != "parcelmaster" or not isinstance(data.get("shipments"), list):
             raise fail(422, "invalid_file")
+        if data.get("version") == 2:
+            # Nothing is asked for at once: what is still on its way is due anyway.
+            return read_backup(ctx, data)
+        # A file of the first kind: numbers and names only, followed anew from here.
         imported = skipped = 0
         new_parcels: list[int] = []
         for raw in data["shipments"][:1000]:

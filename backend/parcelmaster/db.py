@@ -86,6 +86,18 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 """
 
+#: What a backup carries of a shipment and of a parcel: everything but the row numbers.
+_SHIPMENT_COLUMNS = (
+    "title", "direction", "note", "source", "reference", "archived_at", "deleted_at",
+    "suggested_at", "unarchived_at", "notify", "created_at", "updated_at",
+)  # fmt: skip
+_PARCEL_COLUMNS = (
+    "shipment_id", "position", "carrier", "tracking_number", "extra", "status", "description",
+    "location", "eta_from", "eta_to", "last_event_at", "delivered_at", "pickup_ready_at",
+    "last_checked_at", "last_success_at", "last_error", "error_count", "stale_notified_at",
+    "pickup_reminded_at", "remind", "reminded_for", "created_at",
+)  # fmt: skip
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "language": "en",
     "timezone": "Europe/Berlin",
@@ -263,6 +275,49 @@ class Store:
                 self._parcel(row, events.get(row["id"], []))
             )
         return [{**dict(row), "parcels": by_shipment.get(row["id"], [])} for row in shipment_rows]
+
+    def dump(self) -> list[dict[str, Any]]:
+        """Every shipment as it is kept: suggestions, archive and bin too, each with its history."""
+        with self._lock:
+            return self._load(self._db.execute("SELECT * FROM shipments ORDER BY id").fetchall())
+
+    def restore(self, shipment: dict[str, Any]) -> int:
+        """Put back one shipment of ``dump``, as it was, and say which number it got."""
+        with self._lock, self._db:
+            names = [c for c in _SHIPMENT_COLUMNS if c in shipment]
+            cursor = self._db.execute(
+                f"INSERT INTO shipments({','.join(names)}) VALUES({','.join('?' * len(names))})",
+                [shipment[name] for name in names],
+            )
+            shipment_id = int(cursor.lastrowid)
+            for position, parcel in enumerate(shipment["parcels"]):
+                row = {**parcel, "shipment_id": shipment_id, "position": position}
+                row["extra"] = json.dumps(parcel.get("extra") or {})
+                row["last_error"] = (
+                    json.dumps(parcel["last_error"]) if parcel.get("last_error") else None
+                )
+                names = [c for c in _PARCEL_COLUMNS if c in row]
+                cursor = self._db.execute(
+                    f"INSERT INTO parcels({','.join(names)}) VALUES({','.join('?' * len(names))})",
+                    [row[name] for name in names],
+                )
+                parcel_id = int(cursor.lastrowid)
+                self._db.executemany(
+                    "INSERT INTO events(parcel_id, timestamp, status, description, location) "
+                    "VALUES(?,?,?,?,?)",
+                    [
+                        (
+                            parcel_id,
+                            e.get("timestamp"),
+                            e["status"],
+                            e["description"],
+                            e.get("location"),
+                        )
+                        # Kept newest first, put back oldest first: the order in which they came.
+                        for e in reversed(parcel.get("events") or [])
+                    ],
+                )
+        return shipment_id
 
     def list_shipments(self, archived: bool) -> list[dict[str, Any]]:
         condition = "IS NOT NULL" if archived else "IS NULL"

@@ -636,7 +636,7 @@ async def refresh_parcel(
     # whatever goes wrong, a carrier is never asked more than this often an hour.
     # Counted for each store by itself: a demo's lookups are not the owner's.
     tries = f"{id(store)}/{module.id}"
-    wait = TRIES.wait_minutes(tries)
+    wait = 0 if module.local else TRIES.wait_minutes(tries)
     if wait:
         return fail("too_many_tries", str(TRIES_PER_HOUR), wait, count_error=False)
     # One lookup of a parcel at a time. A second one, started while the first is

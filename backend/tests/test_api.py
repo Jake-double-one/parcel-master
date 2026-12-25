@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from parcelmaster import importer
 from parcelmaster.app import SECRET_MASK, create_app
 from parcelmaster.sessions import COOKIE
 
@@ -1610,3 +1611,105 @@ def test_login_tries_sent_side_by_side_are_counted_too(tmp_path):
             thread.join()
         # No more guesses than the limit allows get an answer about the password.
         assert codes.count(401) <= 5 and codes.count(429) >= 7
+
+
+def test_a_backup_brings_everything_back_as_it_was(client, tmp_path, monkeypatch):
+    monkeypatch.setattr("parcelmaster.tracking.MIN_GAP_SECONDS", 0)
+    store = client.app.state.pm.store
+    followed = new_shipment(client, "DEMO0002", title="On its way", note="for Mum").json()
+    arrived = new_shipment(client, "DEMO0004", title="Arrived").json()
+    binned = new_shipment(client, "DEMO0003", title="Binned").json()
+    client.post(f"/api/shipments/{arrived['id']}/refresh")
+    client.post(f"/api/shipments/{arrived['id']}/archive", json={"archived": True})
+    client.delete(f"/api/shipments/{binned['id']}")
+    store.save_shipment(
+        None,
+        {"title": "Seen in a mail", "direction": "incoming", "note": "", "suggested": True},
+        [{"carrier": "demo", "tracking_number": "DEMO0005"}],
+    )
+    order = store.save_shipment(
+        None,
+        {"title": "Kettle", "direction": "incoming", "note": "", "source": "Amazon",
+         "reference": "302-1"},
+        [{"carrier": "de.amazon", "tracking_number": "", "extra": {"import_key": "s1"}}],
+    )  # fmt: skip
+    client.patch(f"/api/shipments/{followed['id']}", json={"notify": False})
+    importer.dismiss(store, "Amazon", "302-9")
+    before = store.dump()
+    exported = client.get("/api/export").json()
+    assert exported["version"] == 2 and len(exported["shipments"]) == 5 and order
+
+    with TestClient(create_app(make_config(tmp_path / "other"))) as other:
+        assert other.post("/api/import", json=exported).json() == {"imported": 5, "skipped": 0}
+        assert other.post("/api/import", json=exported).json() == {"imported": 0, "skipped": 5}
+        after = other.app.state.pm.store.dump()
+
+        def told(shipments):
+            skip = ("id", "shipment_id", "next_check_at")
+            return [
+                {
+                    **{k: v for k, v in s.items() if k not in ("id", "parcels")},
+                    "parcels": [
+                        {k: v for k, v in p.items() if k not in skip} for p in s["parcels"]
+                    ],
+                }
+                for s in shipments
+            ]
+
+        assert told(after) == told(before)
+        # Each is where it was: overview, archive, bin and suggestions.
+        for view in ("", "?archived=true", "?trash=true"):
+            here, there = (
+                [
+                    (s["title"], s.get("suggested"), s["status"])
+                    for s in who.get("/api/shipments" + view).json()
+                ]
+                for who in (client, other)
+            )
+            assert here == there and here, view
+        [filed] = other.get("/api/shipments?archived=true").json()
+        assert filed["title"] == "Arrived" and filed["parcels"][0]["events"]
+        assert [s["title"] for s in other.get("/api/shipments?trash=true").json()] == ["Binned"]
+        assert other.app.state.pm.store.get_value(importer.DISMISSED_KEY) == [["Amazon", "302-9"]]
+
+
+def test_a_backup_that_is_not_one_is_read_as_far_as_it_makes_sense(client):
+    good = {"title": "Fine", "created_at": "2026-11-01T10:00:00+00:00", "parcels": []}
+    odd = [
+        5,
+        {"parcels": 5},
+        {"parcels": [{"carrier": "nobody", "tracking_number": "X"}]},
+        {"parcels": [{"carrier": "demo", "tracking_number": "D2", "extra": {"a": "x" * 200_000}}]},
+        {
+            "title": 5, "direction": "sideways", "created_at": "yesterday", "archived_at": 7,
+            "parcels": [
+                {
+                    "carrier": "demo", "tracking_number": "DEMO0009", "status": "flying",
+                    "error_count": "many", "events": [3, {"status": "x", "timestamp": "never"}],
+                }
+            ],
+        },
+        good,
+    ]  # fmt: skip
+    data = {"format": "parcelmaster", "version": 2, "shipments": odd, "dismissed": [5, ["a"]]}
+    assert client.post("/api/import", json=data).json() == {"imported": 2, "skipped": 4}
+    cards = {card["title"]: card for card in client.get("/api/shipments").json()}
+    assert set(cards) == {"", "Fine"}
+    [parcel] = cards[""]["parcels"]
+    assert parcel["status"] == "unknown" and cards[""]["direction"] == "incoming"
+    # A number that is followed here already gets no second card.
+    again = {"title": "Twice", "parcels": [{"carrier": "demo", "tracking_number": "DEMO0009"}]}
+    data = {"format": "parcelmaster", "version": 2, "shipments": [again]}
+    assert client.post("/api/import", json=data).json() == {"imported": 0, "skipped": 1}
+
+
+def test_the_demo_does_not_lock_itself_out_however_often_it_is_looked_at(tmp_path, monkeypatch):
+    from parcelmaster import tracking
+
+    monkeypatch.setattr(tracking, "TRIES_PER_HOUR", 3)
+    monkeypatch.setattr(tracking, "MIN_GAP_SECONDS", 0)
+    with TestClient(create_app(make_config(tmp_path))) as client:
+        card = new_shipment(client, "DEMO0002").json()
+        for _ in range(6):
+            card = client.post(f"/api/shipments/{card['id']}/refresh").json()
+        assert card["parcels"][0]["last_error"] is None

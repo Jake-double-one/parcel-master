@@ -136,6 +136,8 @@ class CarrierModule:
     #: Whether the carrier can be asked about a number at all. Where it answers
     #: only a person in a browser, news come with its companion script alone.
     asks: bool = True
+    #: True for a module that answers out of itself and troubles nobody: no ceiling on tries.
+    local: bool = False
     #: Lookups per day the carrier allows by default; None means unlimited.
     default_daily_budget: int | None = None
     #: Days a parcel waits at a pickup point before it is sent back.
