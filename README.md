@@ -41,7 +41,9 @@ Optional: one userscript for your browser (Tampermonkey or Violentmonkey),
 installed from Settings → Carriers. On the pages of DHL, Hermes, GLS, DPD and Amazon it
 passes on to your Parcel Master what the page shows you, such as the live
 delivery window and the stops left, and adds buttons to take a shipment. It
-asks the carriers nothing itself and sends only to your server. While the live
+asks the carriers nothing itself, sends only to your server, and only what
+Parcel Master reads: a parcel's state, history and window, not the names and
+addresses a carrier's page may hold besides. While the live
 view of DHL, GLS or DPD is open, the van's position is passed on too and shown
 on a small map on the card (tiles from OpenStreetMap, loaded by your browser);
 this can be switched off in that carrier's settings. The script
@@ -94,13 +96,17 @@ Or use the [docker-compose.yml](docker-compose.yml) in this repository. Then
 open <http://localhost:8000>, go to **Settings → Carriers** and enter your
 keys.
 
+Backup: Settings → Data exports every shipment as it stands, with its history,
+archive and bin, and reads such a file back in. The settings are not in it,
+for the passwords and keys they hold; a copy of the data folder holds those too.
+
 The app runs as user id 10001. A folder of your own mounted at `/data`, instead
 of the named volume, must be writable for that user.
 
 Image tags: `main` follows the main branch and is the one to use for now.
-Each build of it is also kept as `sha-<commit>`, to go back to if a new one
-misbehaves. A release will carry its version and `latest`; none has been
-tagged yet.
+The last ten builds of it are also kept as `sha-<commit>`, to go back to if a
+new one misbehaves. A release will carry its version and `latest`; none has
+been tagged yet.
 Which build runs is in the first line of the log and under Settings → Status,
 e.g. `Parcel Master 0.1.0, build 65c4e1f, companion script 1.11`.
 

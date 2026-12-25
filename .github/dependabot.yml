@@ -1,0 +1,43 @@
+# Newer versions of what the app is built from arrive as pull requests, one for
+# each kind of thing, early in the morning. They are merged once the checks pass.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /backend
+    schedule:
+      interval: daily
+      time: "05:00"
+      timezone: Europe/Berlin
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: daily
+      time: "05:00"
+      timezone: Europe/Berlin
+    groups:
+      frontend:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: daily
+      time: "05:00"
+      timezone: Europe/Berlin
+    groups:
+      images:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+      time: "05:00"
+      timezone: Europe/Berlin
+    groups:
+      actions:
+        patterns: ["*"]

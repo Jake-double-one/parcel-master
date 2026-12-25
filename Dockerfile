@@ -1,14 +1,18 @@
 # syntax=docker/dockerfile:1
 
-FROM node:26-alpine AS frontend
+# Every image is named with its digest, so a build today and one next month start from
+# the same files; Dependabot proposes the newer ones.
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS frontend
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.14-slim AS backend
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS backend
+COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 COPY backend/pyproject.toml backend/uv.lock ./
@@ -16,7 +20,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY backend/parcelmaster ./parcelmaster
 RUN uv sync --frozen --no-dev
 
-FROM python:3.14-slim
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 # libatomic1: needed by the Node.js that Playwright ships to install the browser.
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends libatomic1 \
