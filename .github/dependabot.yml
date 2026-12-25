@@ -21,6 +21,11 @@ updates:
     groups:
       frontend:
         patterns: ["*"]
+    ignore:
+      # TypeScript 7 checks Svelte files only with a changed setup; that move is
+      # made by hand, and until then it must not hold the other updates back.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directory: /
