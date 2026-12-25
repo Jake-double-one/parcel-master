@@ -4,19 +4,19 @@
     "version": 3
   },
   "de.dhl": {
-    "sha256": "26c9d12a47ad90e7978e6bf6cbb03971330a556d4d430a6dd8e15dbe5b826122",
-    "version": 12
+    "sha256": "f7198889f70f8da5c7b00d7aa1453998002f5e12aa05028caf4773d2fd906599",
+    "version": 13
   },
   "de.dpd": {
     "sha256": "04382d8342ef8cd738e71dfc7deb94a7c7d8394ea5b6ca44144c5998061ede3d",
     "version": 10
   },
   "de.gls": {
-    "sha256": "41da341660af34204e5b68c97599f38f2a92d415010df9145ed4affb43cbba1c",
-    "version": 7
+    "sha256": "65d3ed65f33822b92d055e494e47eab974cdece142059332f3b83a0fd60a441c",
+    "version": 8
   },
   "de.hermes": {
-    "sha256": "507884197e1dce56ff42e0d9b34651a307c7bff1637176f38bd65a088590cb7b",
-    "version": 3
+    "sha256": "77a850a184e3f007d76eb84f783b0df03d79068965ca255e53c48b5031546f06",
+    "version": 4
   }
 }

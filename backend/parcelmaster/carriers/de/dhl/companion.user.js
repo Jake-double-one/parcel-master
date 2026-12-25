@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: DHL live tracking
 // @namespace    parcel-master
-// @version      12
+// @version      13
 // @description  Passes on to your Parcel Master what DHL shows you: the live delivery window, the stops left and the parcels in your account.
 // @match        https://www.dhl.de/*/verfolgen.html*
 // @match        https://www.dhl.de/*/kundenkonto/*
@@ -12,8 +12,10 @@
 // ==/UserScript==
 
 // The page asks DHL for the shipment again and again while it is open. This
-// script looks at those answers as they arrive and hands them to your own
-// server. It asks DHL nothing by itself and sends nothing anywhere else.
+// script looks at those answers as they arrive and hands your own server what
+// Parcel Master reads of them: state, history, delivery window and live view.
+// Whatever else DHL tells the page, such as names and addresses, stays in the
+// browser. It asks DHL nothing by itself and sends nothing anywhere else.
 // Parcels your Parcel Master does not track yet get a button to take them.
 (function () {
   "use strict";
@@ -34,6 +36,54 @@
   const pieces = new Map(); // number -> the fullest answer seen for it
   const state = new Map(); // number -> "tracked" | "suggested" | "unknown"
   const settled = new Set(); // arrived or gone back: nothing left to take
+
+  // -- only what is read leaves the browser ---------------------------------
+  function pick(from, names) {
+    const out = {};
+    if (from && typeof from === "object") {
+      for (const name of names) if (from[name] !== undefined) out[name] = from[name];
+    }
+    return out;
+  }
+
+  // The live view's data is not documented, so it is kept by kind instead of
+  // by name: numbers and yes/no as they are, and of the words only the state,
+  // the countdown key, times and numbers written as words. Free text is left out.
+  const LIVE_WORDS = ["state", "countdownTextKey", "from", "to"];
+  function bare(node, depth) {
+    if (Array.isArray(node)) return depth < 6 ? node.slice(0, 50).map((item) => bare(item, depth + 1)) : [];
+    if (node && typeof node === "object") {
+      const out = {};
+      if (depth >= 6) return out;
+      for (const [name, value] of Object.entries(node)) {
+        if (typeof value !== "string") out[name] = bare(value, depth + 1);
+        else if (LIVE_WORDS.includes(name) || /^-?\d+([.,]\d+)?$/.test(value)) out[name] = value;
+      }
+      return out;
+    }
+    return node;
+  }
+
+  function slim(piece) {
+    const out = pick(piece, ["id", "sendungNichtGefunden"]);
+    if (piece.sendungsinfo) out.sendungsinfo = pick(piece.sendungsinfo, ["sendungsname", "sendungsrichtung"]);
+    const details = piece.sendungsdetails;
+    if (!details || typeof details !== "object") return out;
+    out.sendungsdetails = pick(details, ["istZugestellt", "ruecksendung"]);
+    const history = details.sendungsverlauf;
+    if (history && typeof history === "object") {
+      const kept = pick(history, ["status", "fortschritt"]);
+      if (Array.isArray(history.events)) {
+        kept.events = history.events.map((event) => pick(event, ["status", "datum", "ort", "ruecksendung"]));
+      }
+      out.sendungsdetails.sendungsverlauf = kept;
+    }
+    if (details.zustellung) {
+      out.sendungsdetails.zustellung = pick(details.zustellung, ["zustellzeitfensterVon", "zustellzeitfensterBis"]);
+    }
+    if (details.liveTracking) out.sendungsdetails.liveTracking = bare(details.liveTracking, 0);
+    return out;
+  }
 
   // What could not be handed over is offered again half a minute later.
   function again() {
@@ -78,17 +128,19 @@
       const details = piece.sendungsdetails || {};
       if (full && (details.istZugestellt || details.ruecksendung)) settled.add(plain(piece.id));
     }
-    const body = JSON.stringify(payload);
+    const told = payload.sendungen.filter((piece) => piece && typeof piece.id === "string").map(slim);
+    if (!told.length) return;
+    const body = JSON.stringify(told);
     if (body === last) return; // nothing new since the last answer
     last = body;
-    send({ payload });
+    send({ payload: { sendungen: told } });
   }
 
   function take(number, button) {
     const piece = pieces.get(number);
     if (!piece) return;
     button.disabled = true;
-    send({ payload: { sendungen: [piece] }, take: [number] });
+    send({ payload: { sendungen: [slim(piece)] }, take: [number] });
   }
 
   // One button on the card of each shipment the page lists.
@@ -100,7 +152,9 @@
     // A parcel that arrived needs no button, unless it shows that we have it.
     for (const button of document.querySelectorAll("button[data-parcel-master]")) {
       const number = button.dataset.parcelMaster;
-      const card = button.parentElement && button.parentElement.hasAttribute("data-shipment-id");
+      // The page uses a card again for another shipment: the button of the one before goes.
+      const card =
+        button.parentElement && plain(button.parentElement.getAttribute("data-shipment-id") || "") === number;
       const wanted = state.get(number) === "tracked" || !settled.has(number);
       if (!wanted || !card || !ready(number, button.parentElement)) button.remove();
     }

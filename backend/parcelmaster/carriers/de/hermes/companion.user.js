@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: Hermes
 // @namespace    parcel-master
-// @version      3
+// @version      4
 // @description  Adds a button to Hermes' tracking page that takes the shipment into your Parcel Master, and passes on what the page shows you about it.
 // @match        https://www.myhermes.de/empfangen/sendungsverfolgung/*
 // @grant        GM_xmlhttpRequest
@@ -35,6 +35,36 @@
   let shipment = null; // what Hermes answered for the shipment on this page
   let known = ""; // "tracked" | "suggested" | "unknown"
   let last = "";
+
+  // -- only what is read leaves the browser ---------------------------------
+  function pick(from, names) {
+    const out = {};
+    if (from && typeof from === "object") {
+      for (const name of names) if (from[name] !== undefined) out[name] = from[name];
+    }
+    return out;
+  }
+
+  // State, history, window and the sender's name; the rest of Hermes' answer,
+  // such as addresses, stays in the browser.
+  function slim(found) {
+    const out = pick(found, ["barcode"]);
+    if (Array.isArray(found.parcelProgress)) {
+      out.parcelProgress = found.parcelProgress.map((step) =>
+        pick(step, ["parcelStatus", "historyText", "status", "timestamp"]),
+      );
+    }
+    out.parcelAttributes = pick(found.parcelAttributes, [
+      "returnDeliveredTimestamp", "retoureDeliveredTimestamp", "delivered", "readyForParcelBoxCollection",
+      "shipmentStopped", "deliveryStopped", "directionEnum",
+    ]);
+    out.viewParameters = pick(found.viewParameters, [
+      "collected", "readyForCollection", "readyForParcelBoxCollection", "deliveryFailedAttempt",
+    ]);
+    out.forecast = pick(found.forecast, ["deliveryTimeFromUTC", "deliveryTimeToUTC", "pickupReadyFromUTC"]);
+    out.atg = pick(found.atg, ["companyName"]);
+    return out;
+  }
 
   // What could not be handed over is offered again half a minute later.
   function again() {
@@ -71,8 +101,9 @@
   }
 
   function passOn(payload) {
-    const found = Array.isArray(payload) ? payload[0] : null;
-    if (!found || typeof found.barcode !== "string") return;
+    const whole = Array.isArray(payload) ? payload[0] : null;
+    if (!whole || typeof whole.barcode !== "string") return;
+    const found = slim(whole);
     const body = JSON.stringify(found);
     if (body === last) return; // nothing new since the last answer
     last = body;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parcel Master: GLS
 // @namespace    parcel-master
-// @version      7
+// @version      8
 // @description  Passes the history GLS' tracking page shows you on to your Parcel Master and adds a button that takes the parcel.
 // @match        https://www.gls-pakete.de/*
 // @grant        GM_xmlhttpRequest
@@ -26,7 +26,17 @@
     : { take: "Import into Parcel Master", taken: "In Parcel Master ✓", wait: "Suggested in Parcel Master · import now" };
   const page = typeof unsafeWindow === "undefined" ? window : unsafeWindow;
   // Where the van is and where it is headed, as the page's own data names them.
-  const spots = { van: null, home: null };
+  // "of" is the parcel they were told for; the page may go on to another one.
+  const spots = { van: null, home: null, of: "" };
+
+  function placed(number) {
+    if (!spots.van && !spots.home) return false;
+    if (!spots.of) spots.of = number; // told before the page showed whose they are
+    if (spots.of === number) return true;
+    spots.van = spots.home = null; // those of the parcel shown before
+    spots.of = "";
+    return false;
+  }
   let parcel = null; // what the page shows right now
   let known = ""; // "tracked" | "suggested" | "unknown"
   let last = "";
@@ -77,8 +87,8 @@
       events: events,
       window: span,
       stops: stops,
-      van: live ? spots.van : null,
-      home: live ? spots.home : null,
+      van: live && placed(number) ? spots.van : null,
+      home: live && placed(number) ? spots.home : null,
     };
   }
 
@@ -179,9 +189,17 @@
     if (typeof words !== "string" || !words) return;
     const van = VAN.exec(words);
     const home = HOME.exec(words);
+    if (!van && !home) return;
+    // An answer is for the parcel the page shows as it arrives.
+    const shown = text(document.querySelector('[data-testid="tracking-number"] [class*="infoName"]'));
+    const number = shown.replace(/\D/g, "");
+    if (number !== spots.of) {
+      spots.van = spots.home = null;
+      spots.of = number;
+    }
     if (van) spots.van = [Number(van[1]), Number(van[2])];
     if (home) spots.home = [Number(home[1]), Number(home[2])];
-    if (van || home) look();
+    look();
   }
 
   const original = page.fetch;
