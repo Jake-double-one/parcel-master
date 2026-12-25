@@ -644,7 +644,8 @@ async def refresh_parcel(
     asking = (id(store), parcel_id)
     if asking in _ASKING:
         return []
-    TRIES.count(tries)
+    if not module.local:
+        TRIES.count(tries)
     _ASKING.add(asking)
     try:
         return await _ask(store, registry, http, parcel, module, carrier_settings, fail)

@@ -111,6 +111,71 @@ _PARCEL_MOMENTS = (
     "eta_from", "eta_to", "last_event_at", "delivered_at", "pickup_ready_at", "last_checked_at",
     "last_success_at", "stale_notified_at", "pickup_reminded_at",
 )  # fmt: skip
+
+
+class BodyLimit:
+    """Turn away bodies larger than anything the app is ever sent.
+
+    A body is read before anyone is asked who they are, so without a limit a
+    stranger could make the server hold whatever they send. One that says how
+    long it is, is turned away at the door; one that does not, such as a body a
+    proxy passes on in pieces, is counted as it comes in.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+        limit = MAX_BACKUP_BYTES if scope["path"] == "/api/import" else MAX_BODY_BYTES
+        length = dict(scope["headers"]).get(b"content-length", b"")
+        if length.isdigit() and int(length) > limit:
+            answer = JSONResponse({"detail": {"error": "too_large"}}, status_code=413)
+            await answer(scope, receive, send)
+            return
+        seen = 0
+        over = answered = False
+
+        async def refuse() -> None:
+            nonlocal answered
+            if not answered:
+                answered = True
+                answer = JSONResponse({"detail": {"error": "too_large"}}, status_code=413)
+                await answer(scope, receive, send)
+
+        async def counted() -> Any:
+            nonlocal seen, over
+            if not over:
+                message = await receive()
+                if message["type"] != "http.request":
+                    return message
+                seen += len(message.get("body", b""))
+                if seen <= limit:
+                    return message
+                over = True
+            # No more of it is handed on: to the app the sender has gone away.
+            return {"type": "http.disconnect"}
+
+        async def guarded(message: Any) -> None:
+            nonlocal answered
+            if over:
+                await refuse()  # in place of whatever the app makes of half a body
+                return
+            if message["type"] == "http.response.start":
+                answered = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted, guarded)
+        except Exception:
+            if not over:
+                raise
+        if over:
+            await refuse()
+
+
 #: The longest name a shipment may carry.
 TITLE_MAX = 500
 
@@ -254,21 +319,7 @@ def create_app(config: Config) -> FastAPI:
             return JSONResponse({"detail": {"error": "cross_origin"}}, status_code=403)
         return await call_next(request)
 
-    @app.middleware("http")
-    async def not_too_much(request: Request, call_next):
-        """Turn away bodies larger than anything the app is ever sent.
-
-        The body is read before anyone is asked who they are, so without a limit
-        a stranger could make the server hold whatever they send.
-        """
-        if request.method in ("POST", "PUT", "PATCH"):
-            limit = MAX_BACKUP_BYTES if request.url.path == "/api/import" else MAX_BODY_BYTES
-            length = request.headers.get("content-length", "")
-            if not length.isdigit():
-                return JSONResponse({"detail": {"error": "length_required"}}, status_code=411)
-            if int(length) > limit:
-                return JSONResponse({"detail": {"error": "too_large"}}, status_code=413)
-        return await call_next(request)
+    app.add_middleware(BodyLimit)
 
     # -- who is asking ----------------------------------------------------
 

@@ -1579,10 +1579,13 @@ def test_a_body_larger_than_anything_the_app_is_sent_is_turned_away(client):
     # A backup may be larger than a page.
     backup = {"format": "parcelmaster", "shipments": [], "padding": big}
     assert client.post("/api/import", json=backup).status_code == 200
-    # Without a length nobody can tell beforehand.
-    headers = {"transfer-encoding": "chunked", "content-type": "application/json"}
-    answer = client.post("/api/detect", content=iter([b'{"text": "x"}']), headers=headers)
-    assert answer.status_code == 411
+    # A body that comes in pieces, without saying how long it is, is counted as it comes.
+    headers = {"content-type": "application/json"}
+    small = client.post("/api/detect", content=iter([b'{"text":', b' "x"}']), headers=headers)
+    assert small.status_code == 200
+    pieces = (piece for piece in [b'{"text": "', *[b"x" * 65536] * 40, b'"}'])
+    large = client.post("/api/detect", content=pieces, headers=headers)
+    assert large.status_code == 413 and large.json()["detail"]["error"] == "too_large"
 
 
 def test_numbers_without_end_in_the_settings_fall_back_to_the_default(client):
